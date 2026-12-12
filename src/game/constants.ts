@@ -14,29 +14,32 @@ export const PHYSICS = {
   SOCKET_L: { x: -0.52, y: 0.16 },
   SOCKET_R: { x: 0.52, y: 0.16 },
 
-  // Non-linear rope length & lifespan (TTL) tuning
-  /** Distance below which you get full generous planning TTL */
-  ROPE_SHORT_DIST: 2.0,
-  /** Beyond this distance, the rope cracks instantly! */
-  ROPE_HARD_SNAP_DIST: 12.5,
-  /** Base max TTL at shortest distance (seconds, before difficulty multiplier) */
-  ROPE_MAX_TTL: 30.0,
-  /** Non-linear drop-off exponent (>2 makes long "cheat" shots collapse rapidly) */
-  ROPE_TTL_EXPONENT: 2.35,
-  /** Minimum viable TTL — below this, cracks immediately */
-  ROPE_MIN_VIABLE_TTL: 0.2,
+  // Random natural rope length range dealt each turn (bungee snaps back to this length!)
+  ROPE_MIN_NATURAL_LEN: 2.3,
+  ROPE_MAX_NATURAL_LEN: 4.9,
+  /** Absolute hard ray cap for open space / extreme stretches */
+  ROPE_ABSOLUTE_MAX_DIST: 14.5,
 
-  // Elastic thread properties
+  // Elastic bungee physics
   MIN_REST_LENGTH: 1.25,
-  SPRING_K: 56.0,
-  SPRING_DAMPING: 5.4,
-  MAX_STRETCH_MULT: 1.5,
-  RETRACT_FACTOR: 0.78,
-  RETRACT_SPEED: 4.0,
+  SPRING_K: 42.0,
+  SPRING_DAMPING: 5.8,
+  /** Soft cap on bungee pull force so huge stretches slingshot cleanly without exploding */
+  MAX_ELASTIC_FORCE: 74.0,
+  /** Speed at which restLength contracts from attachDist down to naturalLength */
+  BUNGEE_CONTRACT_SPEED: 7.5,
 
-  // Rope abrasion acceleration (extra TTL seconds lost per second while rubbing rock!)
-  ROPE_ABRADE_EXTRA_TTL_BASE: 2.4,
-  ROPE_ABRADE_EXTRA_TTL_SPEED: 0.45,
+  // Stretch-based & obstacle-based rope health degradation (0..100, NO time decay!)
+  ROPE_MAX_HEALTH: 100,
+  /** Non-linear exponent for initial stretch damage on launch */
+  STRETCH_DAMAGE_EXPONENT: 1.65,
+  /** Dynamic stretch fatigue while actively stretching outward past natural length */
+  DYNAMIC_STRETCH_FATIGUE: 22.0,
+  /** Discrete wear per heavy stretch-bounce cycle */
+  STRETCH_CYCLE_PENALTY: 12.0,
+  /** Health lost per second when middle of rope rubs against rock */
+  ROPE_ABRADE_HEALTH_BASE: 15.0,
+  ROPE_ABRADE_HEALTH_SPEED: 4.2,
 
   // Body damping & rope-swing pumping
   LINEAR_DRAG: 0.2,
@@ -72,24 +75,27 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
   easy: {
     id: 'easy',
     label: 'CADET',
-    subtitle: 'Longer rope TTL • steady fuel',
-    ttlMult: 1.3,
+    subtitle: 'Durable elastic • steady fuel',
+    maxExcessRatio: 2.25, // breaks at 3.25× natural length
+    fatigueMult: 0.72,
     fuelBurnRate: 22,
     bottlesPerChunk: 2,
   },
   normal: {
     id: 'normal',
     label: 'GEOLOGIST',
-    subtitle: 'Balanced TTL • standard fuel',
-    ttlMult: 1.0,
+    subtitle: 'Balanced elastic • standard',
+    maxExcessRatio: 1.85, // breaks at 2.85× natural length
+    fatigueMult: 1.0,
     fuelBurnRate: 29,
     bottlesPerChunk: 2,
   },
   hard: {
     id: 'hard',
     label: 'ABYSSAL',
-    subtitle: 'Short rope TTL • scarce fuel',
-    ttlMult: 0.75,
+    subtitle: 'Brittle elastic • scarce fuel',
+    maxExcessRatio: 1.5, // breaks at 2.50× natural length
+    fatigueMult: 1.35,
     fuelBurnRate: 36,
     bottlesPerChunk: 1,
   },
@@ -101,12 +107,10 @@ export const COLORS = {
   ACTIVE_LEG_BRIGHT: 0xff85d0,
   /** Calm cyan/ice-blue for the anchored support leg */
   SUPPORT_LEG: 0x38bdf8,
-  /** Amber warning when rope TTL is running low or abrading */
+  /** Amber warning when rope health is below 50% or abrading */
   WARN_ROPE: 0xfbbf24,
-  /** Critical crimson when rope is about to snap / instant crack */
+  /** Critical crimson when rope health is critical or instant crack */
   DANGER_ROPE: 0xf43f5e,
-  /** Safe long-TTL green-cyan tint */
-  SAFE_ROPE: 0x34d399,
   /** Fuel bottle emerald-lime glow */
   FUEL_GLOW: 0x22d3ee,
   FUEL_LIQUID: 0x34d399,

@@ -3,8 +3,9 @@ import { BIOMES, COLORS, DIFFICULTIES, PHYSICS } from './constants';
 import {
   collectFuelBottles,
   computeAimPreview,
+  computeInitialStretchDamage,
   computeRopeMaterial,
-  computeRopeTTL,
+  findNearestUpwardRockDistance,
   getSocketWorldPos,
   raycastRock,
   stepPhysics,
@@ -25,6 +26,7 @@ import { WorldGenerator } from './worldGen';
 const BEST_STORAGE_KEY = 'elastor_best_height_v1';
 const DIFF_STORAGE_KEY = 'elastor_difficulty_v1';
 const TOUCH_AIM_OFFSET_Y = -58;
+const RING_CIRCUMFERENCE = 2 * Math.PI * 13; // ~81.68 for r=13 SVG circle
 
 export class ElastorGame {
   private readonly renderer: GameRenderer;
@@ -36,6 +38,9 @@ export class ElastorGame {
   private threads!: Record<LegId, ThreadState>;
   private activeLeg: LegId = 'L';
   private phase: PlayPhase = 'TITLE';
+
+  /** Random natural unstretched length rolled for the current turn's active leg */
+  private nextRopeLength = 3.4;
 
   private maxHeight = 0;
   private bestHeight = 0;
@@ -77,9 +82,13 @@ export class ElastorGame {
 
   // DOM elements
   private readonly canvasContainer: HTMLElement;
-  private readonly ttlLeftEl: HTMLElement;
-  private readonly ttlRightEl: HTMLElement;
-  private readonly aimTtlBadgeEl: HTMLElement;
+  private readonly ropeMeterLeftEl: HTMLElement;
+  private readonly ropeMeterRightEl: HTMLElement;
+  private readonly ropeArcLeftEl: SVGCircleElement;
+  private readonly ropeArcRightEl: SVGCircleElement;
+  private readonly ropePctLeftEl: HTMLElement;
+  private readonly ropePctRightEl: HTMLElement;
+  private readonly aimHealthBadgeEl: HTMLElement;
   private readonly hudEl: HTMLElement;
   private readonly heightValEl: HTMLElement;
   private readonly bestValEl: HTMLElement;
@@ -111,9 +120,13 @@ export class ElastorGame {
 
   constructor() {
     this.canvasContainer = document.getElementById('canvas-container')!;
-    this.ttlLeftEl = document.getElementById('ttl-left')!;
-    this.ttlRightEl = document.getElementById('ttl-right')!;
-    this.aimTtlBadgeEl = document.getElementById('aim-ttl-badge')!;
+    this.ropeMeterLeftEl = document.getElementById('rope-meter-left')!;
+    this.ropeMeterRightEl = document.getElementById('rope-meter-right')!;
+    this.ropeArcLeftEl = document.getElementById('rope-arc-left') as unknown as SVGCircleElement;
+    this.ropeArcRightEl = document.getElementById('rope-arc-right') as unknown as SVGCircleElement;
+    this.ropePctLeftEl = document.getElementById('rope-pct-left')!;
+    this.ropePctRightEl = document.getElementById('rope-pct-right')!;
+    this.aimHealthBadgeEl = document.getElementById('aim-health-badge')!;
     this.hudEl = document.getElementById('hud')!;
     this.heightValEl = document.getElementById('height-value')!;
     this.bestValEl = document.getElementById('best-value')!;
@@ -207,21 +220,17 @@ export class ElastorGame {
       this.renderer.handleResize();
     });
 
-    // Independent mouse events so LMB + RMB chording always works cleanly
     canvas.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mouseup', this.onMouseUp);
 
-    // Touch events (single-finger aim/swing + two-finger pinch/swipe zoom)
     canvas.addEventListener('pointerdown', this.onTouchPointerDown, { passive: false });
     window.addEventListener('pointermove', this.onTouchPointerMove, { passive: false });
     window.addEventListener('pointerup', this.onTouchPointerUp, { passive: false });
     window.addEventListener('pointercancel', this.onTouchPointerCancel, { passive: false });
 
-    // Mouse wheel tactical zoom
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
 
-    // Prevent context menu during play so RMB can swing smoothly
     window.addEventListener('contextmenu', (e) => {
       if (this.phase !== 'TITLE' && this.phase !== 'GAME_OVER') {
         e.preventDefault();
@@ -244,7 +253,6 @@ export class ElastorGame {
       this.swingRightBtn.classList.remove('active');
     });
 
-    // Touch swing-pump thumb buttons
     const bindSwingPad = (el: HTMLElement, side: 'L' | 'R') => {
       const setHeld = (held: boolean) => {
         if (side === 'L') this.touchSwingLeft = held;
@@ -337,6 +345,23 @@ export class ElastorGame {
     });
   }
 
+  /** Rolls a random natural rope length for the new turn, guaranteeing at least one rock is reachable without instant crack */
+  private rollNextRopeLength(): void {
+    const minL = PHYSICS.ROPE_MIN_NATURAL_LEN;
+    const maxL = PHYSICS.ROPE_MAX_NATURAL_LEN;
+    let rolled = minL + Math.random() * (maxL - minL);
+
+    const chunks = this.world.getAllActiveChunks();
+    const origin = getSocketWorldPos(this.robot, this.activeLeg);
+    const nearestRock = findNearestUpwardRockDistance(origin, chunks, 11.5);
+    const minNeededNatural = nearestRock / (1 + this.difficulty.maxExcessRatio * 0.72);
+    if (rolled < minNeededNatural) {
+      rolled = Math.min(maxL, minNeededNatural + Math.random() * 0.6);
+    }
+
+    this.nextRopeLength = Math.round(rolled * 10) / 10;
+  }
+
   private initRun(targetPhase: 'TITLE' | 'TWO_LEGS'): void {
     this.world.reset(Date.now(), this.difficulty.bottlesPerChunk);
     this.renderer.clearChunks();
@@ -365,20 +390,20 @@ export class ElastorGame {
 
     const sockL = getSocketWorldPos(this.robot, 'L');
     const sockR = getSocketWorldPos(this.robot, 'R');
-    const hitL = raycastRock(sockL, { x: -0.82, y: 0.57 }, PHYSICS.ROPE_HARD_SNAP_DIST, chunks);
-    const hitR = raycastRock(sockR, { x: 0.82, y: 0.57 }, PHYSICS.ROPE_HARD_SNAP_DIST, chunks);
+    const hitL = raycastRock(sockL, { x: -0.82, y: 0.57 }, 12, chunks);
+    const hitR = raycastRock(sockR, { x: 0.82, y: 0.57 }, 12, chunks);
 
     const anchorL = hitL ? hitL.point : { x: -3.55, y: 2.5 };
     const normL = hitL ? hitL.normal : { x: 1, y: 0 };
     const distL = Math.hypot(anchorL.x - sockL.x, anchorL.y - sockL.y);
-    const matL = computeRopeMaterial(distL);
-    const ttlL = Math.max(12, computeRopeTTL(distL, this.difficulty.ttlMult));
+    const natL = Math.max(PHYSICS.MIN_REST_LENGTH, distL * 0.94);
+    const matL = computeRopeMaterial(natL);
 
     const anchorR = hitR ? hitR.point : { x: 3.55, y: 2.5 };
     const normR = hitR ? hitR.normal : { x: -1, y: 0 };
     const distR = Math.hypot(anchorR.x - sockR.x, anchorR.y - sockR.y);
-    const matR = computeRopeMaterial(distR);
-    const ttlR = Math.max(12, computeRopeTTL(distR, this.difficulty.ttlMult));
+    const natR = Math.max(PHYSICS.MIN_REST_LENGTH, distR * 0.94);
+    const matR = computeRopeMaterial(natR);
 
     this.threads = {
       L: {
@@ -387,19 +412,20 @@ export class ElastorGame {
         anchor: anchorL,
         anchorNormal: normL,
         tipPos: { ...anchorL },
-        restLength: Math.max(PHYSICS.MIN_REST_LENGTH, distL * 0.94),
-        targetRestLength: Math.max(PHYSICS.MIN_REST_LENGTH, distL * 0.94),
+        restLength: natL,
+        naturalLength: natL,
         springK: matL.springK,
         springDamping: matL.springDamping,
         retractSpeed: matL.retractSpeed,
         thicknessScale: matL.thicknessScale,
-        ttl: ttlL,
-        maxTtl: ttlL,
+        health: PHYSICS.ROPE_MAX_HEALTH,
+        peakCycleStretch: 0,
+        inStretchCycle: false,
         isAbrading: false,
         abradePoint: null,
         shootProgress: 1,
         willSnapInstantly: false,
-        pendingTtl: ttlL,
+        pendingNaturalLength: natL,
         stretchRatio: 1,
       },
       R: {
@@ -408,19 +434,20 @@ export class ElastorGame {
         anchor: anchorR,
         anchorNormal: normR,
         tipPos: { ...anchorR },
-        restLength: Math.max(PHYSICS.MIN_REST_LENGTH, distR * 0.94),
-        targetRestLength: Math.max(PHYSICS.MIN_REST_LENGTH, distR * 0.94),
+        restLength: natR,
+        naturalLength: natR,
         springK: matR.springK,
         springDamping: matR.springDamping,
         retractSpeed: matR.retractSpeed,
         thicknessScale: matR.thicknessScale,
-        ttl: ttlR,
-        maxTtl: ttlR,
+        health: PHYSICS.ROPE_MAX_HEALTH,
+        peakCycleStretch: 0,
+        inStretchCycle: false,
         isAbrading: false,
         abradePoint: null,
         shootProgress: 1,
         willSnapInstantly: false,
-        pendingTtl: ttlR,
+        pendingNaturalLength: natR,
         stretchRatio: 1,
       },
     };
@@ -448,6 +475,7 @@ export class ElastorGame {
     this.swingRightBtn.classList.remove('active');
     this.accumulator = 0;
 
+    this.rollNextRopeLength();
     this.renderer.snapCamera(this.robot, 1.0);
     this.updateOverlays();
     this.updateHud();
@@ -466,9 +494,9 @@ export class ElastorGame {
     this.canvasContainer.classList.toggle('show-cursor', showDefaultCursor);
 
     if (isTitle || isGameOver) {
-      this.ttlLeftEl.classList.add('hidden');
-      this.ttlRightEl.classList.add('hidden');
-      this.aimTtlBadgeEl.classList.add('hidden');
+      this.ropeMeterLeftEl.classList.add('hidden');
+      this.ropeMeterRightEl.classList.add('hidden');
+      this.aimHealthBadgeEl.classList.add('hidden');
     }
   }
 
@@ -484,12 +512,17 @@ export class ElastorGame {
     }
 
     const isLeft = this.activeLeg === 'L';
+    const lenLabel = `${this.nextRopeLength.toFixed(1)}m`;
     this.turnPillEl.classList.toggle('swinging', this.phase === 'SWINGING');
 
     if (this.phase === 'SWINGING') {
-      this.turnLabelEl.textContent = isLeft ? '◀ RELEASE TO SHOOT' : 'RELEASE TO SHOOT ▶';
+      this.turnLabelEl.textContent = isLeft
+        ? `◀ SHOOT ${lenLabel} ROPE`
+        : `SHOOT ${lenLabel} ROPE ▶`;
     } else {
-      this.turnLabelEl.textContent = isLeft ? '◀ ACTIVE: LEFT LEG' : 'ACTIVE: RIGHT LEG ▶';
+      this.turnLabelEl.textContent = isLeft
+        ? `◀ LEFT LEG • ${lenLabel}`
+        : `RIGHT LEG • ${lenLabel} ▶`;
     }
 
     this.updateVitalsHud();
@@ -510,19 +543,24 @@ export class ElastorGame {
     this.swingRightBtn.classList.toggle('empty', fuelPct <= 0.5);
   }
 
-  /** Updates the remaining-seconds TTL labels floating right beside the robot body + live aim TTL badge */
+  /** Updates the circular rope health meters near the robot body + live stretch-health badge near crosshair */
   private updateWorldBadges(): void {
     if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') {
-      this.ttlLeftEl.classList.add('hidden');
-      this.ttlRightEl.classList.add('hidden');
-      this.aimTtlBadgeEl.classList.add('hidden');
+      this.ropeMeterLeftEl.classList.add('hidden');
+      this.ropeMeterRightEl.classList.add('hidden');
+      this.aimHealthBadgeEl.classList.add('hidden');
       return;
     }
 
-    const updateRopeBadge = (leg: LegId, el: HTMLElement) => {
+    const updateRopeRing = (
+      leg: LegId,
+      meterEl: HTMLElement,
+      arcEl: SVGCircleElement,
+      pctEl: HTMLElement
+    ) => {
       const th = this.threads[leg];
       if (th.status !== 'ATTACHED') {
-        el.classList.add('hidden');
+        meterEl.classList.add('hidden');
         return;
       }
 
@@ -530,50 +568,57 @@ export class ElastorGame {
       const dx = th.anchor.x - sock.x;
       const dy = th.anchor.y - sock.y;
       const d = Math.hypot(dx, dy) || 1;
-      // Place badge neatly near robot shoulder, slightly along the rope direction so left & right never collide
       const sideSign = leg === 'L' ? -1 : 1;
       const badgeWorld = {
-        x: sock.x + sideSign * 0.55 + (dx / d) * 0.45,
-        y: sock.y + 0.35 + (dy / d) * 0.45,
+        x: sock.x + sideSign * 0.62 + (dx / d) * 0.42,
+        y: sock.y + 0.36 + (dy / d) * 0.42,
       };
       const screen = this.renderer.worldToScreen(badgeWorld);
 
-      el.classList.remove('hidden');
-      el.style.left = `${screen.x.toFixed(1)}px`;
-      el.style.top = `${screen.y.toFixed(1)}px`;
-      el.textContent = `${th.isAbrading ? '⚡' : ''}${th.ttl.toFixed(1)}s`;
+      const health = Math.max(0, Math.min(100, th.health));
+      const dashOffset = RING_CIRCUMFERENCE * (1 - health / 100);
+
+      meterEl.classList.remove('hidden');
+      meterEl.style.left = `${screen.x.toFixed(1)}px`;
+      meterEl.style.top = `${screen.y.toFixed(1)}px`;
+      arcEl.style.strokeDashoffset = dashOffset.toFixed(2);
+      pctEl.textContent = `${Math.round(health)}`;
 
       const isActive = this.activeLeg === leg;
-      const isDanger = th.ttl < 2.2;
-      const isWarn = !isDanger && th.ttl < 5.0;
-      el.classList.toggle('active-leg', isActive && !isDanger && !isWarn);
-      el.classList.toggle('warn', isWarn);
-      el.classList.toggle('danger', isDanger);
-      el.classList.toggle('abrading', th.isAbrading);
+      const isDanger = health < 25;
+      const isWarn = !isDanger && health < 55;
+      meterEl.classList.toggle('active-leg', isActive && !isDanger && !isWarn);
+      meterEl.classList.toggle('warn', isWarn);
+      meterEl.classList.toggle('danger', isDanger);
+      meterEl.classList.toggle('abrading', th.isAbrading);
     };
 
-    updateRopeBadge('L', this.ttlLeftEl);
-    updateRopeBadge('R', this.ttlRightEl);
+    updateRopeRing('L', this.ropeMeterLeftEl, this.ropeArcLeftEl, this.ropePctLeftEl);
+    updateRopeRing('R', this.ropeMeterRightEl, this.ropeArcRightEl, this.ropePctRightEl);
 
-    // Live predicted TTL badge near the crosshair while aiming
+    // Live aim stretch-health preview near crosshair
     if (this.currentAim && (this.phase === 'TWO_LEGS' || this.phase === 'SWINGING')) {
       const screen = this.renderer.worldToScreen(this.currentAim.crosshair);
-      this.aimTtlBadgeEl.classList.remove('hidden');
-      this.aimTtlBadgeEl.style.left = `${screen.x.toFixed(1)}px`;
-      this.aimTtlBadgeEl.style.top = `${screen.y.toFixed(1)}px`;
+      this.aimHealthBadgeEl.classList.remove('hidden');
+      this.aimHealthBadgeEl.style.left = `${screen.x.toFixed(1)}px`;
+      this.aimHealthBadgeEl.style.top = `${screen.y.toFixed(1)}px`;
 
       if (this.currentAim.willSnapInstantly) {
-        this.aimTtlBadgeEl.textContent = 'CRACK!';
-        this.aimTtlBadgeEl.classList.remove('warn');
-        this.aimTtlBadgeEl.classList.add('danger');
+        this.aimHealthBadgeEl.textContent = 'OVER-STRETCH: CRACK!';
+        this.aimHealthBadgeEl.classList.remove('warn');
+        this.aimHealthBadgeEl.classList.add('danger');
       } else {
-        const ttl = this.currentAim.predictedTtl;
-        this.aimTtlBadgeEl.textContent = `${ttl.toFixed(1)}s`;
-        this.aimTtlBadgeEl.classList.toggle('danger', ttl < 2.5);
-        this.aimTtlBadgeEl.classList.toggle('warn', ttl >= 2.5 && ttl < 6.0);
+        const hp = Math.round(this.currentAim.predictedHealth);
+        const lift = Math.max(0, this.currentAim.distance - this.currentAim.naturalLength);
+        this.aimHealthBadgeEl.textContent =
+          lift > 0.15
+            ? `${hp}% HP • +${lift.toFixed(1)}m pull`
+            : `${hp}% HP • slack`;
+        this.aimHealthBadgeEl.classList.toggle('danger', hp < 30);
+        this.aimHealthBadgeEl.classList.toggle('warn', hp >= 30 && hp < 65);
       }
     } else {
-      this.aimTtlBadgeEl.classList.add('hidden');
+      this.aimHealthBadgeEl.classList.add('hidden');
     }
   }
 
@@ -584,11 +629,11 @@ export class ElastorGame {
     }
 
     this.hintBannerEl.classList.remove('hidden');
-    const legName = this.activeLeg === 'L' ? 'LEFT' : 'RIGHT';
+    const len = this.nextRopeLength.toFixed(1);
     if (this.phase === 'SWINGING') {
-      this.hintTextEl.textContent = `Swinging! Release to shoot ${legName} rope — closer rocks last much longer!`;
+      this.hintTextEl.textContent = `Aim PAST the ${len}m pink circle so the bungee snaps back & pulls you up!`;
     } else {
-      this.hintTextEl.textContent = `Hold cavern to drop pink ${legName} leg & swing — release to shoot!`;
+      this.hintTextEl.textContent = `Pink circle = final ${len}m rope size. Stretch past it to hoist upward!`;
     }
   }
 
@@ -634,7 +679,6 @@ export class ElastorGame {
 
     if (this.phase === 'TWO_LEGS') {
       const activeThread = this.threads[this.activeLeg];
-      // Only drop activeLeg if currently attached (if it snapped or cracked earlier, jump straight into live aiming!)
       if (activeThread.status === 'ATTACHED') {
         activeThread.status = 'DETACHED';
         activeThread.isAbrading = false;
@@ -796,7 +840,8 @@ export class ElastorGame {
       this.activeLeg,
       worldCrosshair,
       chunks,
-      this.difficulty.ttlMult
+      this.nextRopeLength,
+      this.difficulty.maxExcessRatio
     );
     this.currentAim = aim;
 
@@ -807,7 +852,7 @@ export class ElastorGame {
     thread.anchor = { ...aim.hitPoint };
     thread.anchorNormal = { ...aim.hitNormal };
     thread.willSnapInstantly = aim.willSnapInstantly;
-    thread.pendingTtl = aim.predictedTtl;
+    thread.pendingNaturalLength = this.nextRopeLength;
     thread.isAbrading = false;
     thread.abradePoint = null;
 
@@ -829,45 +874,48 @@ export class ElastorGame {
 
       if (t >= 1) {
         const attachDist = Math.hypot(thread.anchor.x - origin.x, thread.anchor.y - origin.y);
-        const liveTtl = thread.willSnapInstantly
-          ? 0
-          : computeRopeTTL(attachDist, this.difficulty.ttlMult);
+        const natLen = thread.pendingNaturalLength;
+        const initialDmg = thread.willSnapInstantly
+          ? 100
+          : computeInitialStretchDamage(attachDist, natLen, this.difficulty.maxExcessRatio);
+        const remainingHealth = Math.max(0, 100 - initialDmg);
 
-        if (liveTtl > 0) {
-          const mat = computeRopeMaterial(attachDist);
+        if (remainingHealth > 0) {
+          const mat = computeRopeMaterial(natLen);
           thread.status = 'ATTACHED';
-          thread.restLength = Math.max(PHYSICS.MIN_REST_LENGTH, attachDist);
-          thread.targetRestLength = Math.max(
-            PHYSICS.MIN_REST_LENGTH,
-            attachDist * mat.retractFactor
-          );
+          thread.naturalLength = natLen;
+          // Start restLength slightly below attachDist if stretched so you immediately feel the elastic yank, then contract all the way back to naturalLength!
+          thread.restLength =
+            attachDist > natLen ? Math.max(natLen, attachDist * 0.86) : natLen;
           thread.springK = mat.springK;
           thread.springDamping = mat.springDamping;
           thread.retractSpeed = mat.retractSpeed;
           thread.thicknessScale = mat.thicknessScale;
-          thread.ttl = liveTtl;
-          thread.maxTtl = liveTtl;
+          thread.health = remainingHealth;
+          thread.inStretchCycle = false;
+          thread.peakCycleStretch = 0;
 
           this.renderer.spawnBurst(
             thread.anchor,
             thread.anchorNormal,
-            liveTtl < 3.0 ? COLORS.WARN_ROPE : COLORS.ACTIVE_LEG_BRIGHT,
+            remainingHealth < 45 ? COLORS.WARN_ROPE : COLORS.ACTIVE_LEG_BRIGHT,
             15,
             2.2,
             6.6
           );
-          this.sound.playAttach(attachDist / PHYSICS.ROPE_HARD_SNAP_DIST);
+          this.sound.playAttach(Math.min(1, attachDist / 10));
 
-          // Alternate active leg cleanly (if other leg is still attached, or ready to shoot it!)
+          // Alternate leg and roll a fresh random natural length for the new turn!
           this.activeLeg = otherLeg;
           this.stepsCompleted++;
+          this.rollNextRopeLength();
           this.phase = 'TWO_LEGS';
           this.updateHud();
           this.updateHint();
           return;
         }
 
-        // Too long or open space -> cracks instantly! Keep activeLeg ready to shoot again!
+        // Stretched past breaking limit or open space -> cracks instantly! Roll a fresh rope length for retry.
         this.renderer.spawnBurst(
           thread.anchor,
           thread.anchorNormal,
@@ -879,9 +927,10 @@ export class ElastorGame {
         thread.status = 'DETACHED';
         thread.stretchRatio = 0;
         this.sound.playRopeSnap();
-        this.renderer.addShake(0.14);
-        this.showToast('TOO FAR — ROPE CRACKED!', 'danger');
+        this.renderer.addShake(0.16);
+        this.showToast('OVER-STRETCHED — ROPE CRACKED!', 'danger');
 
+        this.rollNextRopeLength();
         this.phase = 'TWO_LEGS';
         this.updateHud();
         this.updateHint();
@@ -976,10 +1025,11 @@ export class ElastorGame {
         dt,
         this.currentSwingInput,
         this.difficulty.fuelBurnRate,
-        this.phase !== 'TITLE'
+        this.phase !== 'TITLE',
+        this.difficulty.fatigueMult,
+        this.difficulty.maxExcessRatio
       );
 
-      // Handle ropes snapping when TTL runs out (normal or accelerated by rock abrasion!)
       for (const snap of snaps) {
         this.sound.playRopeSnap();
         this.renderer.addShake(0.24);
@@ -992,23 +1042,23 @@ export class ElastorGame {
           8.0
         );
         this.showToast(
-          snap.reason === 'abrade' ? 'ROPE FRAYED & CRACKED!' : 'ROPE CRACKED!',
+          snap.reason === 'abrade' ? 'ROPE FRAYED & SNAPPED!' : 'ROPE OVER-STRETCHED & SNAPPED!',
           'danger'
         );
 
-        // If the support leg snapped while activeLeg is still attached, switch activeLeg to the snapped leg so player doesn't drop their only remaining rope!
+        // If support leg snapped while activeLeg is still attached, switch activeLeg so player doesn't drop their only remaining rope!
         if (
           this.phase !== 'TITLE' &&
           snap.legId !== this.activeLeg &&
           this.threads[this.activeLeg].status === 'ATTACHED'
         ) {
           this.activeLeg = snap.legId;
+          this.rollNextRopeLength();
           this.updateHud();
           this.updateHint();
         }
       }
 
-      // Check collectible fuel canisters along the climb
       if (this.phase !== 'TITLE') {
         const picked = collectFuelBottles(this.robot, chunks);
         if (picked.length > 0) {
@@ -1137,7 +1187,8 @@ export class ElastorGame {
         this.activeLeg,
         worldCrosshair,
         this.world.getAllActiveChunks(),
-        this.difficulty.ttlMult
+        this.nextRopeLength,
+        this.difficulty.maxExcessRatio
       );
     } else {
       this.currentAim = null;

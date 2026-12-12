@@ -117,13 +117,11 @@ class ElasticThreadMesh {
       this.anchorPad.scale.setScalar(pulse);
     }
 
-    // Rope thins down as remaining TTL runs low (or while abrading on rock!)
+    // Rope thins down as health wears from stretching & rock abrasion!
     const thick = thread.thicknessScale || 1.0;
-    const ttlNorm =
-      thread.status === 'ATTACHED'
-        ? Math.max(0, Math.min(1, thread.ttl / Math.max(1.0, Math.min(thread.maxTtl, 7.5))))
-        : 1;
-    const healthScale = 0.28 + 0.72 * ttlNorm;
+    const healthNorm =
+      thread.status === 'ATTACHED' ? Math.max(0, Math.min(1, thread.health / 100)) : 1;
+    const healthScale = 0.26 + 0.74 * healthNorm;
 
     let sag = 0;
     let radius = (isActive ? 0.068 : 0.054) * thick * healthScale;
@@ -135,8 +133,8 @@ class ElasticThreadMesh {
         sag = Math.min(1.1, slack * 0.42);
       } else {
         const stretchOver = Math.max(0, thread.stretchRatio - 1);
-        radius = Math.max(0.016, (isActive ? 0.068 : 0.054) * thick * healthScale - stretchOver * 0.03);
-        glow = Math.min(2.2, (isActive ? 1.2 : 0.75) + stretchOver * 2.2);
+        radius = Math.max(0.016, (isActive ? 0.068 : 0.054) * thick * healthScale - stretchOver * 0.025);
+        glow = Math.min(2.3, (isActive ? 1.2 : 0.75) + stretchOver * 1.6);
       }
     } else {
       // SHOOTING zip
@@ -144,27 +142,27 @@ class ElasticThreadMesh {
       glow = 1.65;
     }
 
-    // Color shifts smoothly: pink (active) / cyan (support) -> amber (< 4.5s or abrading) -> flashing crimson (< 2.2s)
+    // Color shifts smoothly with rope health: pink/cyan -> amber (< 55%) -> pulsing crimson (< 25% or abrading)
     this.workColor.copy(isActive ? this.activeColor : this.supportColor);
     if (thread.status === 'ATTACHED') {
-      if (thread.ttl < 2.2) {
-        const flash = 0.5 + 0.5 * Math.sin(time * 26);
+      if (thread.health < 25) {
+        const flash = 0.5 + 0.5 * Math.sin(time * 24);
         this.workColor.lerp(this.dangerColor, 0.72 + flash * 0.28);
-        glow = 1.3 + flash * 1.0;
-      } else if (thread.ttl < 4.8 || thread.isAbrading) {
+        glow = 1.3 + flash * 0.95;
+      } else if (thread.health < 55 || thread.isAbrading) {
         const flicker = thread.isAbrading ? 0.5 + 0.5 * Math.sin(time * 28) : 0.35;
         this.workColor.lerp(
           thread.isAbrading ? this.dangerColor : this.warnColor,
-          0.55 + flicker * 0.35
+          0.5 + flicker * 0.35
         );
-        glow = 1.1 + flicker * 0.75;
+        glow = 1.1 + flicker * 0.7;
       }
     }
 
     this.tubeMat.emissiveIntensity = glow;
     this.tubeMat.emissive.copy(this.workColor);
     this.anchorPadMat.emissive.copy(this.workColor);
-    this.anchorPadMat.emissiveIntensity = isActive || thread.ttl < 4.5 ? 1.55 : 0.9;
+    this.anchorPadMat.emissiveIntensity = isActive || thread.health < 45 ? 1.55 : 0.9;
 
     // Build curved spine points & extrude 3D tube rings
     const ringVerts = this.radialSegments;
@@ -265,6 +263,8 @@ export class GameRenderer {
   private readonly aimGroup = new THREE.Group();
   private readonly rangeRing: THREE.LineLoop;
   private readonly rangeRingMat: THREE.LineDashedMaterial;
+  private readonly targetPullRing: THREE.LineLoop;
+  private readonly targetPullRingMat: THREE.LineDashedMaterial;
   private readonly aimLine: THREE.Line;
   private readonly aimLineMat: THREE.LineDashedMaterial;
   private readonly aimLineGeo: THREE.BufferGeometry;
@@ -361,10 +361,12 @@ export class GameRenderer {
     this.scene.add(this.threadMeshes.L.group);
     this.scene.add(this.threadMeshes.R.group);
 
-    // Aiming visuals (subtle hard-snap limit ring, dotted ray, snap marker, crosshair)
+    // Aiming visuals (final natural-length circle + target pull ring + sightline + crosshair)
     const aim = this.buildAimVisuals();
     this.rangeRing = aim.rangeRing;
     this.rangeRingMat = aim.rangeRingMat;
+    this.targetPullRing = aim.targetPullRing;
+    this.targetPullRingMat = aim.targetPullRingMat;
     this.aimLine = aim.aimLine;
     this.aimLineMat = aim.aimLineMat;
     this.aimLineGeo = aim.aimLineGeo;
@@ -1144,6 +1146,8 @@ export class GameRenderer {
   private buildAimVisuals(): {
     rangeRing: THREE.LineLoop;
     rangeRingMat: THREE.LineDashedMaterial;
+    targetPullRing: THREE.LineLoop;
+    targetPullRingMat: THREE.LineDashedMaterial;
     aimLine: THREE.Line;
     aimLineMat: THREE.LineDashedMaterial;
     aimLineGeo: THREE.BufferGeometry;
@@ -1151,7 +1155,7 @@ export class GameRenderer {
     snapMarkerMat: THREE.MeshBasicMaterial;
     crosshairMat: THREE.MeshBasicMaterial;
   } {
-    // Unit-radius dashed range ring at z=0.22 (virtually zero parallax offset from z=0 rock edges!)
+    // Unit-radius dashed circle showing the rope's final unstretched size around the active socket
     const ringPts: THREE.Vector3[] = [];
     const ringSteps = 72;
     for (let i = 0; i < ringSteps; i++) {
@@ -1164,11 +1168,25 @@ export class GameRenderer {
       dashSize: 0.06,
       gapSize: 0.045,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.56,
     });
     const rangeRing = new THREE.LineLoop(ringGeo, rangeRingMat);
     rangeRing.computeLineDistances();
     this.aimGroup.add(rangeRing);
+
+    // Subtle equilibrium pull-back circle around the target anchor showing where the rope will pull the robot!
+    const targetRingGeo = new THREE.BufferGeometry().setFromPoints(ringPts);
+    const targetPullRingMat = new THREE.LineDashedMaterial({
+      color: COLORS.ACTIVE_LEG_BRIGHT,
+      dashSize: 0.05,
+      gapSize: 0.065,
+      transparent: true,
+      opacity: 0.28,
+    });
+    const targetPullRing = new THREE.LineLoop(targetRingGeo, targetPullRingMat);
+    targetPullRing.computeLineDistances();
+    targetPullRing.visible = false;
+    this.aimGroup.add(targetPullRing);
 
     // Dotted sightline from active socket to target
     const aimLineGeo = new THREE.BufferGeometry().setFromPoints([
@@ -1240,6 +1258,8 @@ export class GameRenderer {
     return {
       rangeRing,
       rangeRingMat,
+      targetPullRing,
+      targetPullRingMat,
       aimLine,
       aimLineMat,
       aimLineGeo,
@@ -1412,29 +1432,39 @@ export class GameRenderer {
     if (!showAim || !aim) return;
 
     const isSwinging = phase === 'SWINGING';
-    const hardLimit = PHYSICS.ROPE_HARD_SNAP_DIST;
+    const natLen = Math.max(1.0, aim.naturalLength);
 
-    // Subtle outer snap-limit ring so player feels the absolute breaking boundary
+    // Primary tactical circle: shows exact FINAL unstretched length of this turn's elastic rope!
     this.rangeRing.visible = true;
     this.rangeRing.position.set(aim.origin.x, aim.origin.y, 0);
-    this.rangeRing.scale.setScalar(hardLimit);
-    this.rangeRing.rotation.z = time * 0.06;
-    this.rangeRingMat.color.setHex(aim.willSnapInstantly ? COLORS.DANGER_ROPE : COLORS.ACTIVE_LEG);
-    this.rangeRingMat.dashSize = 0.45 / hardLimit;
-    this.rangeRingMat.gapSize = 0.45 / hardLimit;
-    this.rangeRingMat.opacity = aim.willSnapInstantly ? 0.36 : 0.14;
+    this.rangeRing.scale.setScalar(natLen);
+    this.rangeRing.rotation.z = time * (isSwinging ? 0.28 : 0.12);
+    this.rangeRingMat.color.setHex(COLORS.ACTIVE_LEG);
+    this.rangeRingMat.dashSize = 0.34 / natLen;
+    this.rangeRingMat.gapSize = 0.24 / natLen;
+    this.rangeRingMat.opacity = isSwinging ? 0.65 : 0.48;
 
-    // Color-code aim ray & reticle by predicted TTL:
-    // - Pink: generous TTL (>= 6s)
-    // - Amber: short tense TTL (2.5..6s)
-    // - Crimson: critical (< 2.5s) or instant crack!
+    // Color-code aim sightline by predicted remaining rope health after elastic launch stretch
     const sightColor = aim.willSnapInstantly
       ? COLORS.DANGER_ROPE
-      : aim.predictedTtl < 2.5
+      : aim.predictedHealth < 30
         ? COLORS.DANGER_ROPE
-        : aim.predictedTtl < 6.0
+        : aim.predictedHealth < 65
           ? COLORS.WARN_ROPE
           : COLORS.ACTIVE_LEG_BRIGHT;
+
+    // Secondary subtle ghost circle centered on the rock target showing where the rope will pull you back to!
+    const showPullRing = aim.hasValidHit && aim.distance > natLen + 0.25;
+    this.targetPullRing.visible = showPullRing;
+    if (showPullRing) {
+      this.targetPullRing.position.set(aim.hitPoint.x, aim.hitPoint.y, 0);
+      this.targetPullRing.scale.setScalar(natLen);
+      this.targetPullRing.rotation.z = -time * 0.1;
+      this.targetPullRingMat.color.setHex(sightColor);
+      this.targetPullRingMat.dashSize = 0.26 / natLen;
+      this.targetPullRingMat.gapSize = 0.32 / natLen;
+      this.targetPullRingMat.opacity = isSwinging ? 0.34 : 0.24;
+    }
 
     this.aimLine.visible = true;
     const linePos = this.aimLineGeo.attributes.position as THREE.BufferAttribute;

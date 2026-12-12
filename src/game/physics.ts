@@ -14,44 +14,44 @@ import type {
 } from './types';
 
 /**
- * Non-linear rope lifespan (TTL in seconds) based on attachment distance:
- * - Short nearby grabs (2-4m): generous 18-30s to think & plan
- * - Medium grabs (5-7m): brisk 6-14s climbing pace
- * - Long "cheat" grabs (9-11.5m): collapses sharply to ~0.2-2.2s
- * - Beyond ROPE_HARD_SNAP_DIST (12.5m): returns 0 -> instant crack!
+ * Computes initial launch stretch damage (0..100%) when shooting a rope of natural length `naturalLength`
+ * to a rock surface at `attachDist`:
+ * - attachDist <= naturalLength -> 0% damage (no stretch, no upward pull)
+ * - attachDist > naturalLength -> non-linear elastic stretch damage
+ * - excessRatio >= maxExcessRatio (or >= ROPE_ABSOLUTE_MAX_DIST) -> 100% (instant crack!)
  */
-export function computeRopeTTL(distance: number, ttlMult = 1.0): number {
-  if (distance >= PHYSICS.ROPE_HARD_SNAP_DIST) return 0;
-  const u = Math.max(
-    0,
-    Math.min(
-      1,
-      (distance - PHYSICS.ROPE_SHORT_DIST) /
-        (PHYSICS.ROPE_HARD_SNAP_DIST - PHYSICS.ROPE_SHORT_DIST)
-    )
-  );
-  const raw = PHYSICS.ROPE_MAX_TTL * ttlMult * Math.pow(1 - u, PHYSICS.ROPE_TTL_EXPONENT);
-  return raw < PHYSICS.ROPE_MIN_VIABLE_TTL ? 0 : raw;
+export function computeInitialStretchDamage(
+  attachDist: number,
+  naturalLength: number,
+  maxExcessRatio = 1.85
+): number {
+  if (attachDist >= PHYSICS.ROPE_ABSOLUTE_MAX_DIST) return 100;
+  if (attachDist <= naturalLength) return 0;
+  const excessRatio = (attachDist - naturalLength) / Math.max(0.5, naturalLength);
+  const dmg =
+    100 * Math.pow(excessRatio / Math.max(0.25, maxExcessRatio), PHYSICS.STRETCH_DAMAGE_EXPONENT);
+  return dmg >= 99.5 ? 100 : dmg;
 }
 
-/**
- * Smooth physical material properties by rope length:
- * short ropes are firmer and hoist higher; long ropes are thinner and stretchier.
- */
-export function computeRopeMaterial(distance: number): {
+export function computeRopeMaterial(naturalLength: number): {
   springK: number;
   springDamping: number;
-  retractFactor: number;
   retractSpeed: number;
   thicknessScale: number;
 } {
-  const t = Math.max(0, Math.min(1, (distance - 2.5) / (10.5 - 2.5)));
+  const t = Math.max(
+    0,
+    Math.min(
+      1,
+      (naturalLength - PHYSICS.ROPE_MIN_NATURAL_LEN) /
+        (PHYSICS.ROPE_MAX_NATURAL_LEN - PHYSICS.ROPE_MIN_NATURAL_LEN)
+    )
+  );
   return {
-    springK: 80 - t * 46, // 80 -> 34
-    springDamping: 7.0 - t * 3.4, // 7.0 -> 3.6
-    retractFactor: 0.72 + t * 0.2, // 0.72 -> 0.92
-    retractSpeed: 4.8 - t * 2.2, // 4.8 -> 2.6
-    thicknessScale: 1.24 - t * 0.48, // 1.24 -> 0.76
+    springK: 50 - t * 14, // 50 (short firm bungee) -> 36 (longer elastic bungee)
+    springDamping: 6.4 - t * 1.2, // 6.4 -> 5.2
+    retractSpeed: PHYSICS.BUNGEE_CONTRACT_SPEED + (1 - t) * 2.0,
+    thicknessScale: 1.18 - t * 0.28,
   };
 }
 
@@ -119,6 +119,28 @@ export function raycastRock(
   }
 
   return bestHit;
+}
+
+export function findNearestUpwardRockDistance(
+  origin: Vec2,
+  chunks: RockChunk[],
+  maxSearchDist = 12.0
+): number {
+  let nearest = maxSearchDist;
+  const rays = 14;
+  for (let i = 0; i <= rays; i++) {
+    const angle = -0.26 + (i / rays) * (Math.PI + 0.52);
+    const hit = raycastRock(
+      origin,
+      { x: Math.cos(angle), y: Math.sin(angle) },
+      maxSearchDist,
+      chunks
+    );
+    if (hit && hit.distance < nearest) {
+      nearest = hit.distance;
+    }
+  }
+  return nearest;
 }
 
 function closestPointOnPoints(
@@ -197,7 +219,8 @@ export function computeAimPreview(
   activeLeg: LegId,
   crosshairWorld: Vec2,
   chunks: RockChunk[],
-  ttlMult = 1.0
+  naturalLength: number,
+  maxExcessRatio = 1.85
 ): AimPreview {
   const origin = getSocketWorldPos(robot, activeLeg);
   let dx = crosshairWorld.x - origin.x;
@@ -211,19 +234,20 @@ export function computeAimPreview(
   }
 
   const dir = { x: dx / len, y: dy / len };
+  const maxSnapDist = Math.min(
+    PHYSICS.ROPE_ABSOLUTE_MAX_DIST,
+    naturalLength * (1 + maxExcessRatio)
+  );
   const maxSearch = 28.0;
 
   let hit = raycastRock(origin, dir, maxSearch, chunks);
 
-  // Subtle edge assist when cursor is right next to a nearby rock face
-  if ((!hit || hit.distance > PHYSICS.ROPE_HARD_SNAP_DIST) && len <= PHYSICS.ROPE_HARD_SNAP_DIST) {
+  // Subtle edge assist when cursor is right next to a reachable rock face
+  if ((!hit || hit.distance > maxSnapDist) && len <= maxSnapDist) {
     let bestSnapDist = 0.42;
     let snapTarget: Vec2 | null = null;
     for (const chunk of chunks) {
-      if (
-        chunk.yEnd < origin.y - PHYSICS.ROPE_HARD_SNAP_DIST - 2 ||
-        chunk.yStart > origin.y + PHYSICS.ROPE_HARD_SNAP_DIST + 2
-      ) {
+      if (chunk.yEnd < origin.y - maxSnapDist - 2 || chunk.yStart > origin.y + maxSnapDist + 2) {
         continue;
       }
       for (const seg of chunk.segments) {
@@ -231,7 +255,7 @@ export function computeAimPreview(
         const distToCursor = Math.hypot(cp.x - crosshairWorld.x, cp.y - crosshairWorld.y);
         if (distToCursor < bestSnapDist) {
           const distToOrigin = Math.hypot(cp.x - origin.x, cp.y - origin.y);
-          if (distToOrigin < PHYSICS.ROPE_HARD_SNAP_DIST && distToOrigin > 0.3) {
+          if (distToOrigin < maxSnapDist && distToOrigin > 0.3) {
             bestSnapDist = distToCursor;
             snapTarget = cp;
           }
@@ -250,28 +274,31 @@ export function computeAimPreview(
   }
 
   if (hit) {
-    const predictedTtl = computeRopeTTL(hit.distance, ttlMult);
-    if (predictedTtl > 0) {
+    const initialDmg = computeInitialStretchDamage(hit.distance, naturalLength, maxExcessRatio);
+    const predictedHealth = Math.max(0, 100 - initialDmg);
+    if (predictedHealth > 0) {
       return {
         crosshair: crosshairWorld,
         origin,
+        naturalLength,
         hasValidHit: true,
         willSnapInstantly: false,
-        predictedTtl,
+        predictedHealth,
         hitPoint: hit.point,
         hitNormal: hit.normal,
         distance: hit.distance,
       };
     }
 
-    // Rock is too far -> shooting will crack instantly at max snap distance!
-    const snapDist = Math.min(hit.distance, PHYSICS.ROPE_HARD_SNAP_DIST);
+    // Over-stretched past breaking point -> instant crack!
+    const snapDist = Math.min(hit.distance, maxSnapDist);
     return {
       crosshair: crosshairWorld,
       origin,
+      naturalLength,
       hasValidHit: false,
       willSnapInstantly: true,
-      predictedTtl: 0,
+      predictedHealth: 0,
       hitPoint: {
         x: origin.x + dir.x * snapDist,
         y: origin.y + dir.y * snapDist,
@@ -281,19 +308,19 @@ export function computeAimPreview(
     };
   }
 
-  // Open space -> cracks instantly at snap limit
   return {
     crosshair: crosshairWorld,
     origin,
+    naturalLength,
     hasValidHit: false,
     willSnapInstantly: true,
-    predictedTtl: 0,
+    predictedHealth: 0,
     hitPoint: {
-      x: origin.x + dir.x * PHYSICS.ROPE_HARD_SNAP_DIST,
-      y: origin.y + dir.y * PHYSICS.ROPE_HARD_SNAP_DIST,
+      x: origin.x + dir.x * maxSnapDist,
+      y: origin.y + dir.y * maxSnapDist,
     },
     hitNormal: { x: -dir.x, y: -dir.y },
-    distance: PHYSICS.ROPE_HARD_SNAP_DIST,
+    distance: maxSnapDist,
   };
 }
 
@@ -338,7 +365,6 @@ function findRopeObstacleContact(
   const len = Math.hypot(dx, dy);
   if (len < 0.7) return null;
 
-  // Trim ends so the anchor's own attachment rock face & robot shoulder don't falsely abrade the rope
   const startTrim = Math.min(0.18, 0.25 / len);
   const endTrim = Math.min(0.16, 0.28 / len);
   const ax = socket.x + dx * startTrim;
@@ -378,7 +404,9 @@ export function stepPhysics(
   dt: number,
   swingInput = 0,
   fuelBurnRate = 28,
-  tickRopeTtl = true
+  tickRopeWear = true,
+  fatigueMult = 1.0,
+  maxExcessRatio = 1.85
 ): PhysicsStepResult {
   const collisions: CollisionEvent[] = [];
   const snaps: RopeSnapEvent[] = [];
@@ -398,7 +426,7 @@ export function stepPhysics(
     robot.winceTimer = Math.max(0, robot.winceTimer - dt);
   }
 
-  // Unified rope deterioration: TTL always ticks down, AND jumps down much faster when touching rocks in its middle!
+  // Check rope obstacle abrasion once per frame (NO time-based degradation when resting cleanly!)
   const robotSpeed = Math.hypot(robot.vel.x, robot.vel.y);
   for (const legId of ['L', 'R'] as const) {
     const thread = threads[legId];
@@ -413,31 +441,19 @@ export function stepPhysics(
     thread.isAbrading = contact !== null;
     thread.abradePoint = contact;
 
-    if (tickRopeTtl) {
-      let ttlDrain = dt;
-      if (contact) {
-        ttlDrain +=
-          (PHYSICS.ROPE_ABRADE_EXTRA_TTL_BASE +
-            robotSpeed * PHYSICS.ROPE_ABRADE_EXTRA_TTL_SPEED) *
-          dt;
-      }
-
-      thread.ttl = Math.max(0, thread.ttl - ttlDrain);
-      if (thread.ttl <= 0) {
-        const snapPt = contact ?? {
-          x: (sock.x + thread.anchor.x) * 0.5,
-          y: (sock.y + thread.anchor.y) * 0.5,
-        };
-        const reason = contact ? 'abrade' : 'ttl';
+    if (tickRopeWear && contact) {
+      const abradeDmg =
+        (PHYSICS.ROPE_ABRADE_HEALTH_BASE + robotSpeed * PHYSICS.ROPE_ABRADE_HEALTH_SPEED) * dt;
+      thread.health = Math.max(0, thread.health - abradeDmg);
+      if (thread.health <= 0) {
         thread.status = 'DETACHED';
         thread.isAbrading = false;
         thread.abradePoint = null;
-        snaps.push({ legId, reason, point: snapPt });
+        snaps.push({ legId, reason: 'abrade', point: contact });
       }
     }
   }
 
-  // Collect nearby rock segments once per frame for body collision speed
   const nearbySegments: RockSegment[] = [];
   const cullPad = 3.5;
 
@@ -470,9 +486,10 @@ export function stepPhysics(
       attachedCount++;
       singleAttachedThread = thread;
 
-      if (thread.restLength > thread.targetRestLength) {
+      // Elastic bungee smoothly contracts back toward its natural initial length!
+      if (thread.restLength > thread.naturalLength) {
         thread.restLength = Math.max(
-          thread.targetRestLength,
+          thread.naturalLength,
           thread.restLength - thread.retractSpeed * subDt
         );
       }
@@ -485,7 +502,7 @@ export function stepPhysics(
       const dy = thread.anchor.y - socket.y;
       const dist = Math.hypot(dx, dy);
 
-      thread.stretchRatio = dist / Math.max(0.05, thread.restLength);
+      thread.stretchRatio = dist / Math.max(0.1, thread.naturalLength);
 
       if (dist > thread.restLength && dist > 1e-4) {
         const ux = dx / dist;
@@ -496,16 +513,10 @@ export function stepPhysics(
         const vSockY = robot.vel.y + robot.omega * rx;
         const stretchRate = -(vSockX * ux + vSockY * uy);
 
-        let tension = thread.springK * stretch + thread.springDamping * stretchRate;
-
-        const softMax = Math.min(
-          PHYSICS.ROPE_HARD_SNAP_DIST * 1.15,
-          thread.restLength * PHYSICS.MAX_STRETCH_MULT
-        );
-        if (dist > softMax) {
-          const over = dist - softMax;
-          tension += thread.springK * 3.5 * over;
-        }
+        // Progressive elastic bungee force with smooth ceiling so long stretches slingshot cleanly without exploding
+        const elasticPull = (thread.springK * stretch) / (1 + stretch * 0.085);
+        let tension = elasticPull + thread.springDamping * stretchRate;
+        tension = Math.min(PHYSICS.MAX_ELASTIC_FORCE, tension);
 
         if (tension > 0) {
           const tfx = tension * ux;
@@ -514,6 +525,73 @@ export function stepPhysics(
           fy += tfy;
           torque += rx * tfy - ry * tfx;
         }
+
+        // Dynamic stretch & stretch-cycle fatigue (ONLY when actively stretching outward after initial contraction!)
+        if (tickRopeWear && thread.restLength <= thread.naturalLength + 0.08) {
+          const overNatural = Math.max(0, dist - thread.naturalLength);
+          const excessFrac = overNatural / Math.max(0.5, thread.naturalLength);
+
+          // Extreme dynamic over-stretch snaps the rope immediately
+          if (excessFrac > maxExcessRatio * 1.12) {
+            thread.health = 0;
+          } else if (overNatural > 0.52 && stretchRate > 0.45) {
+            const strain =
+              Math.pow(excessFrac, 1.35) *
+              stretchRate *
+              PHYSICS.DYNAMIC_STRETCH_FATIGUE *
+              fatigueMult *
+              subDt;
+            thread.health = Math.max(0, thread.health - strain);
+            thread.inStretchCycle = true;
+            thread.peakCycleStretch = Math.max(thread.peakCycleStretch, excessFrac);
+          } else if (thread.inStretchCycle && (stretchRate < -0.35 || overNatural < 0.35)) {
+            // Rebounded from a stretch peak -> apply stretch-cycle fatigue proportional to peak excursion!
+            if (thread.peakCycleStretch > 0.28) {
+              const cycleWear = Math.min(
+                18,
+                (thread.peakCycleStretch - 0.2) * PHYSICS.STRETCH_CYCLE_PENALTY * fatigueMult
+              );
+              thread.health = Math.max(0, thread.health - cycleWear);
+            }
+            thread.inStretchCycle = false;
+            thread.peakCycleStretch = 0;
+          }
+
+          if (thread.health <= 0) {
+            thread.status = 'DETACHED';
+            thread.isAbrading = false;
+            thread.abradePoint = null;
+            snaps.push({
+              legId,
+              reason: 'stretch',
+              point: {
+                x: (socket.x + thread.anchor.x) * 0.5,
+                y: (socket.y + thread.anchor.y) * 0.5,
+              },
+            });
+          }
+        }
+      } else if (thread.inStretchCycle && dist <= thread.naturalLength + 0.15) {
+        if (tickRopeWear && thread.peakCycleStretch > 0.32) {
+          const cycleWear = Math.min(
+            14,
+            (thread.peakCycleStretch - 0.22) * PHYSICS.STRETCH_CYCLE_PENALTY * fatigueMult
+          );
+          thread.health = Math.max(0, thread.health - cycleWear);
+          if (thread.health <= 0) {
+            thread.status = 'DETACHED';
+            snaps.push({
+              legId,
+              reason: 'stretch',
+              point: {
+                x: (socket.x + thread.anchor.x) * 0.5,
+                y: (socket.y + thread.anchor.y) * 0.5,
+              },
+            });
+          }
+        }
+        thread.inStretchCycle = false;
+        thread.peakCycleStretch = 0;
       }
     }
 
@@ -656,7 +734,11 @@ export function stepPhysics(
           }
 
           if (impactSpeed > 1.5 || damage > 0) {
-            if (!bestRockEvent || damage > bestRockEvent.damage || impactSpeed > bestRockEvent.impactSpeed) {
+            if (
+              !bestRockEvent ||
+              damage > bestRockEvent.damage ||
+              impactSpeed > bestRockEvent.impactSpeed
+            ) {
               bestRockEvent = {
                 type: 'rock',
                 point: cp,

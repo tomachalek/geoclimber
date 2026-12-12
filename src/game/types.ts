@@ -11,8 +11,10 @@ export interface DifficultyConfig {
   id: DifficultyId;
   label: string;
   subtitle: string;
-  /** Multiplier applied to non-linear rope TTL lifespan */
-  ttlMult: number;
+  /** Max stretch excess ratio ((dist - naturalLen) / naturalLen) before instant snap */
+  maxExcessRatio: number;
+  /** Multiplier on dynamic stretch-cycle fatigue damage */
+  fatigueMult: number;
   fuelBurnRate: number;
   bottlesPerChunk: number;
 }
@@ -42,7 +44,6 @@ export interface RockSegment {
   /** Outward unit normal pointing into the open chimney space */
   nx: number;
   ny: number;
-  /** Whether this segment is near a sharp protruding vertex */
   isSpikeEdge: boolean;
 }
 
@@ -77,33 +78,35 @@ export interface ThreadState {
   anchorNormal: Vec2;
   /** Current animated tip position when shooting */
   tipPos: Vec2;
-  /** Natural elastic rest length */
+  /** Current elastic rest length (smoothly contracts toward naturalLength on attach!) */
   restLength: number;
-  /** Target rest length after initial upward retraction */
-  targetRestLength: number;
-  /** Per-thread spring stiffness (shorter = firmer, longer = stretchier) */
+  /** The rope's true natural unstretched length for this turn (what it snaps back to!) */
+  naturalLength: number;
+  /** Per-thread spring stiffness */
   springK: number;
   /** Per-thread spring damping */
   springDamping: number;
-  /** Per-thread upward retraction speed */
+  /** Contraction speed from attach distance back to naturalLength */
   retractSpeed: number;
   /** Visual tube thickness scale */
   thicknessScale: number;
-  /** Remaining rope lifespan in seconds (always ticks down; faster when rubbing rock!) */
-  ttl: number;
-  /** Starting TTL when attached */
-  maxTtl: number;
+  /** Rope health 0..100 (damaged by initial launch stretch, dynamic stretches, and rock rubbing — NO time decay!) */
+  health: number;
+  /** Peak stretch seen during current stretch excursion (used for stretch-cycle fatigue) */
+  peakCycleStretch: number;
+  /** True when currently in an outward over-stretch excursion */
+  inStretchCycle: boolean;
   /** True when rope is currently rubbing against a rock obstacle in its middle */
   isAbrading: boolean;
   /** World point where rope is rubbing against rock (for sparks) */
   abradePoint: Vec2 | null;
   /** Elapsed time since shooting started */
   shootProgress: number;
-  /** Whether this shot will attach or crack instantly (too long / open air) */
+  /** Whether this shot exceeds stretch limit and cracks instantly */
   willSnapInstantly: boolean;
-  /** Predicted TTL for this shot */
-  pendingTtl: number;
-  /** Current stretch ratio (>1 when taut & stretched) */
+  /** Natural length assigned to the shot in flight */
+  pendingNaturalLength: number;
+  /** Current stretch ratio (dist / naturalLength) */
   stretchRatio: number;
 }
 
@@ -131,12 +134,14 @@ export interface AimPreview {
   crosshair: Vec2;
   /** Origin socket on robot for active leg */
   origin: Vec2;
-  /** Whether a rock surface was hit within HARD_SNAP_LENGTH */
+  /** Random natural unstretched length of the next rope for this turn */
+  naturalLength: number;
+  /** Whether a rock surface was hit and survives initial stretch */
   hasValidHit: boolean;
-  /** True if target is beyond max safe length (or empty void) and will crack instantly */
+  /** True if stretch exceeds break limit (or open void) -> cracks instantly */
   willSnapInstantly: boolean;
-  /** Predicted rope lifespan in seconds (0 if instant crack) */
-  predictedTtl: number;
+  /** Predicted remaining rope health (0..100) right after stretching to attach */
+  predictedHealth: number;
   /** Exact world point where thread will hit (or snap point) */
   hitPoint: Vec2;
   hitNormal: Vec2;
@@ -153,7 +158,7 @@ export interface CollisionEvent {
 
 export interface RopeSnapEvent {
   legId: LegId;
-  reason: 'ttl' | 'abrade';
+  reason: 'stretch' | 'abrade';
   point: Vec2;
 }
 

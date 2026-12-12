@@ -3,8 +3,8 @@ import { PHYSICS } from '../constants';
 import {
   collectFuelBottles,
   computeAimPreview,
+  computeInitialStretchDamage,
   computeRopeMaterial,
-  computeRopeTTL,
   getSocketWorldPos,
   raycastRock,
   stepPhysics,
@@ -37,10 +37,11 @@ function makeThread(
   id: LegId,
   anchorX: number,
   anchorY: number,
-  restLength: number,
-  ttl = 20
+  naturalLength: number,
+  restLength = naturalLength,
+  health = 100
 ): ThreadState {
-  const mat = computeRopeMaterial(restLength);
+  const mat = computeRopeMaterial(naturalLength);
   return {
     id,
     status: 'ATTACHED',
@@ -48,18 +49,19 @@ function makeThread(
     anchorNormal: { x: id === 'L' ? 1 : -1, y: 0 },
     tipPos: { x: anchorX, y: anchorY },
     restLength,
-    targetRestLength: restLength,
+    naturalLength,
     springK: mat.springK,
     springDamping: mat.springDamping,
     retractSpeed: mat.retractSpeed,
     thicknessScale: mat.thicknessScale,
-    ttl,
-    maxTtl: ttl,
+    health,
+    peakCycleStretch: 0,
+    inStretchCycle: false,
     isAbrading: false,
     abradePoint: null,
     shootProgress: 1,
     willSnapInstantly: false,
-    pendingTtl: ttl,
+    pendingNaturalLength: naturalLength,
     stretchRatio: 1,
   };
 }
@@ -88,7 +90,6 @@ describe('WorldGenerator', () => {
     expect(Math.max(...allRightX) - Math.min(...allRightX)).toBeGreaterThan(6.0);
     expect(Math.max(...allLeftX)).toBeGreaterThan(Math.min(...allRightX));
 
-    // Strictly ascending Y prevents inverted ceiling normals
     for (const c of chunks) {
       for (let i = 1; i < c.leftPoints.length; i++) {
         expect(c.leftPoints[i].y).toBeGreaterThan(c.leftPoints[i - 1].y);
@@ -103,81 +104,70 @@ describe('WorldGenerator', () => {
   });
 });
 
-describe('Non-Linear Rope TTL & Elastic Physics', () => {
-  it('computes non-linear TTL: generous up close, collapses steeply far away, cracks at limit', () => {
-    const ttlNear = computeRopeTTL(3.0, 1.0);
-    const ttlMid = computeRopeTTL(6.0, 1.0);
-    const ttlFar = computeRopeTTL(9.5, 1.0);
-    const ttlTooFar = computeRopeTTL(12.6, 1.0);
+describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
+  it('computes proportional non-linear stretch damage (0 inside natural length, instant crack when over-stretched)', () => {
+    const nat = 3.2;
+    expect(computeInitialStretchDamage(2.5, nat, 1.85)).toBe(0);
+    expect(computeInitialStretchDamage(3.2, nat, 1.85)).toBe(0);
 
-    expect(ttlNear).toBeGreaterThan(20);
-    expect(ttlMid).toBeGreaterThan(7);
-    expect(ttlMid).toBeLessThan(13);
-    expect(ttlFar).toBeLessThan(2.0);
-    expect(ttlFar).toBeGreaterThan(0);
-    expect(ttlTooFar).toBe(0);
+    const mild = computeInitialStretchDamage(4.5, nat, 1.85);
+    const heavy = computeInitialStretchDamage(7.2, nat, 1.85);
+    const snap = computeInitialStretchDamage(9.5, nat, 1.85);
+
+    expect(mild).toBeGreaterThan(3);
+    expect(mild).toBeLessThan(20);
+    expect(heavy).toBeGreaterThan(40);
+    expect(heavy).toBeLessThan(80);
+    expect(snap).toBe(100);
   });
 
-  it('raycasts nearest usable rock surface and flags extreme distances as instant crack', () => {
-    const gen = new WorldGenerator(123);
-    const chunks = gen.ensureChunksForY(-18, 36);
-    const robot = makeRobot(0, 0.25);
-
-    const hitL = raycastRock(getSocketWorldPos(robot, 'L'), { x: -0.82, y: 0.57 }, 12, chunks);
-    const hitR = raycastRock(getSocketWorldPos(robot, 'R'), { x: 0.82, y: 0.57 }, 12, chunks);
-    expect(hitL).not.toBeNull();
-    expect(hitR).not.toBeNull();
-
-    const nearPreview = computeAimPreview(robot, 'L', { x: -5, y: 4 }, chunks, 1.0);
-    expect(nearPreview.hasValidHit).toBe(true);
-    expect(nearPreview.willSnapInstantly).toBe(false);
-    expect(nearPreview.predictedTtl).toBeGreaterThan(5);
-
-    // Ceiling 14m above exceeds ROPE_HARD_SNAP_DIST -> instant crack!
-    const farChunk = {
-      id: 0,
-      yStart: 0,
-      yEnd: 20,
-      leftPoints: [],
-      rightPoints: [],
-      islands: [],
-      spikeTips: [],
-      bottles: [],
-      biomeIndex: 0,
-      segments: [{ ax: -5, ay: 14, bx: 5, by: 14, nx: 0, ny: -1, isSpikeEdge: false }],
-    };
-    const farPreview = computeAimPreview(robot, 'L', { x: 0, y: 14 }, [farChunk], 1.0);
-    expect(farPreview.willSnapInstantly).toBe(true);
-    expect(farPreview.predictedTtl).toBe(0);
-  });
-
-  it('hangs stably on both ropes and swings like a pendulum when one leg detaches', () => {
-    const gen = new WorldGenerator(99);
-    const chunks = gen.ensureChunksForY(-18, 36);
-    const robot = makeRobot(0, 0.25);
+  it('hoists the robot upward when an elastic rope stretches beyond its natural length and snaps back', () => {
+    const robot = makeRobot(0, 0);
+    const natLen = 2.6;
+    // Shoot both ropes to anchors 5.6m above (well past 2.6m natural length!)
     const threads: Record<LegId, ThreadState> = {
-      L: makeThread('L', -3.5, 2.5, 3.6, 20),
-      R: makeThread('R', 3.5, 2.5, 3.6, 20),
+      L: makeThread('L', -2.0, 5.4, natLen, 5.2, 65),
+      R: makeThread('R', 2.0, 5.4, natLen, 5.2, 65),
     };
 
-    for (let i = 0; i < 60; i++) {
-      stepPhysics(robot, threads, chunks, PHYSICS.FIXED_DT);
+    for (let i = 0; i < 120; i++) {
+      stepPhysics(robot, threads, [], PHYSICS.FIXED_DT);
     }
-    expect(Math.abs(robot.pos.x)).toBeLessThan(0.25);
 
-    threads.L.status = 'DETACHED';
-    let maxX = robot.pos.x;
-    let maxSpeed = 0;
-    for (let i = 0; i < 75; i++) {
-      stepPhysics(robot, threads, chunks, PHYSICS.FIXED_DT);
-      maxX = Math.max(maxX, robot.pos.x);
-      maxSpeed = Math.max(maxSpeed, Math.hypot(robot.vel.x, robot.vel.y));
-    }
-    expect(maxX).toBeGreaterThan(2.0);
-    expect(maxSpeed).toBeGreaterThan(3.0);
+    // Bungee snapped back toward 2.6m natural length, hoisting the robot way upward!
+    expect(robot.pos.y).toBeGreaterThan(2.0);
   });
 
-  it('drains rope TTL continuously and accelerates TTL loss sharply when touching rocks in middle', () => {
+  it('has ZERO time-based degradation when hanging calmly, but degrades under dynamic stretching or rock abrasion', () => {
+    // 1. Calm hang at natural length -> zero health lost over 3 seconds!
+    const calmBot = makeRobot(0, 0);
+    const calmThreads: Record<LegId, ThreadState> = {
+      L: makeThread('L', -2.4, 2.6, 3.2, 3.2, 100),
+      R: makeThread('R', 2.4, 2.6, 3.2, 3.2, 100),
+    };
+    // Let initial gravity sag settle first
+    for (let i = 0; i < 60; i++) {
+      stepPhysics(calmBot, calmThreads, [], PHYSICS.FIXED_DT, 0, 28, false);
+    }
+    const healthBeforeWait = calmThreads.L.health;
+    for (let i = 0; i < 180; i++) {
+      stepPhysics(calmBot, calmThreads, [], PHYSICS.FIXED_DT, 0, 28, true);
+    }
+    expect(calmThreads.L.health).toBe(healthBeforeWait);
+
+    // 2. Heavy drop/bounce stretching the rope dynamically wears health down!
+    const dropBot = makeRobot(0, 1.5);
+    dropBot.vel.y = -11.0;
+    const dropThreads: Record<LegId, ThreadState> = {
+      L: { ...makeThread('L', 0, 0, 1), status: 'DETACHED' },
+      R: makeThread('R', 0.5, 4.0, 2.6, 2.6, 100),
+    };
+    for (let i = 0; i < 90; i++) {
+      stepPhysics(dropBot, dropThreads, [], PHYSICS.FIXED_DT, 0, 28, true, 1.0, 1.85);
+    }
+    expect(dropThreads.R.health).toBeLessThan(95);
+
+    // 3. Rubbing across a rock obstacle degrades health until snap!
     const obstacleChunk = {
       id: 0,
       yStart: -5,
@@ -190,37 +180,51 @@ describe('Non-Linear Rope TTL & Elastic Physics', () => {
       biomeIndex: 0,
       segments: [{ ax: -0.5, ay: 2.5, bx: 1.5, by: 2.5, nx: 0, ny: -1, isSpikeEdge: false }],
     };
-
-    // Clean rope (no obstacle) drains ~1.0s over 60 ticks
-    const cleanBot = makeRobot(0, 0);
-    const cleanThreads: Record<LegId, ThreadState> = {
-      L: { ...makeThread('L', 0, 0, 1, 10), status: 'DETACHED' },
-      R: makeThread('R', 0.52, 5.0, 4.9, 10),
-    };
-    for (let i = 0; i < 60; i++) {
-      stepPhysics(cleanBot, cleanThreads, [], PHYSICS.FIXED_DT);
-    }
-    expect(cleanThreads.R.ttl).toBeCloseTo(9.0, 1);
-
-    // Rope rubbing a rock in its middle loses TTL much faster and snaps sooner!
     const abradeBot = makeRobot(0, 0);
     const abradeThreads: Record<LegId, ThreadState> = {
-      L: { ...makeThread('L', 0, 0, 1, 10), status: 'DETACHED' },
-      R: makeThread('R', 0.52, 5.0, 4.9, 10),
+      L: { ...makeThread('L', 0, 0, 1), status: 'DETACHED' },
+      R: makeThread('R', 0.52, 5.0, 4.9, 4.9, 50),
     };
-    let sawAbrading = false;
-    let snappedReason: string | null = null;
-    for (let i = 0; i < 300; i++) {
+    let abradeSnapped = false;
+    for (let i = 0; i < 240; i++) {
       const res = stepPhysics(abradeBot, abradeThreads, [obstacleChunk], PHYSICS.FIXED_DT);
-      if (abradeThreads.R.isAbrading) sawAbrading = true;
-      if (res.snaps.length > 0) {
-        snappedReason = res.snaps[0].reason;
+      if (res.snaps.some((s) => s.reason === 'abrade')) {
+        abradeSnapped = true;
         break;
       }
     }
-    expect(sawAbrading).toBe(true);
-    expect(snappedReason).toBe('abrade');
-    expect(abradeThreads.R.status).toBe('DETACHED');
+    expect(abradeSnapped).toBe(true);
+  });
+
+  it('raycasts rock and predicts remaining stretch health or instant crack', () => {
+    const gen = new WorldGenerator(123);
+    const chunks = gen.ensureChunksForY(-18, 36);
+    const robot = makeRobot(0, 0.25);
+
+    const hitL = raycastRock(getSocketWorldPos(robot, 'L'), { x: -0.82, y: 0.57 }, 12, chunks);
+    expect(hitL).not.toBeNull();
+
+    const preview = computeAimPreview(robot, 'L', { x: -5, y: 4 }, chunks, 3.2, 1.85);
+    expect(preview.hasValidHit).toBe(true);
+    expect(preview.willSnapInstantly).toBe(false);
+    expect(preview.predictedHealth).toBeGreaterThan(20);
+
+    // Ceiling 12m above with a 2.5m rope -> > 4.5x stretch -> instant crack!
+    const farChunk = {
+      id: 0,
+      yStart: 0,
+      yEnd: 20,
+      leftPoints: [],
+      rightPoints: [],
+      islands: [],
+      spikeTips: [],
+      bottles: [],
+      biomeIndex: 0,
+      segments: [{ ax: -5, ay: 12, bx: 5, by: 12, nx: 0, ny: -1, isSpikeEdge: false }],
+    };
+    const farPreview = computeAimPreview(robot, 'L', { x: 0, y: 12 }, [farChunk], 2.5, 1.85);
+    expect(farPreview.willSnapInstantly).toBe(true);
+    expect(farPreview.predictedHealth).toBe(0);
   });
 
   it('deals speed-scaled hull damage on wall impacts (gentle bump = 0, fast slam = heavy)', () => {
@@ -261,11 +265,10 @@ describe('Non-Linear Rope TTL & Elastic Physics', () => {
     const gen = new WorldGenerator(42, 2);
     const chunks = gen.ensureChunksForY(-18, 36);
 
-    // 1-rope swing
     const bot1 = makeRobot(0, 0);
     const th1: Record<LegId, ThreadState> = {
       L: { ...makeThread('L', 0, 0, 1), status: 'DETACHED' },
-      R: makeThread('R', 0, 3.5, 3.3, 20),
+      R: makeThread('R', 0, 3.5, 3.3, 3.3, 100),
     };
     let maxX1 = 0;
     for (let i = 0; i < 40; i++) {
@@ -275,11 +278,10 @@ describe('Non-Linear Rope TTL & Elastic Physics', () => {
     expect(maxX1).toBeGreaterThan(1.8);
     expect(bot1.fuel).toBeLessThan(PHYSICS.MAX_FUEL);
 
-    // 2-rope sway
     const bot2 = makeRobot(0, 0.25);
     const th2: Record<LegId, ThreadState> = {
-      L: makeThread('L', -3.5, 2.5, 3.5, 20),
-      R: makeThread('R', 3.5, 2.5, 3.5, 20),
+      L: makeThread('L', -3.5, 2.5, 3.5, 3.5, 100),
+      R: makeThread('R', 3.5, 2.5, 3.5, 3.5, 100),
     };
     for (let i = 0; i < 30; i++) stepPhysics(bot2, th2, chunks, PHYSICS.FIXED_DT, 0);
     const baseX = bot2.pos.x;
@@ -290,7 +292,6 @@ describe('Non-Linear Rope TTL & Elastic Physics', () => {
     }
     expect(maxDelta).toBeGreaterThan(0.75);
 
-    // Fuel bottle pickup
     const bottle = chunks.flatMap((c) => c.bottles)[0];
     expect(bottle).toBeDefined();
     bot1.fuel = 0;

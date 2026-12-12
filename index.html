@@ -13,10 +13,22 @@
     <div id="app">
       <div id="canvas-container"></div>
 
-      <!-- World-projected rope TTL badges near the robot body + live aim TTL preview -->
-      <div id="ttl-left" class="rope-ttl-badge hidden">15.0s</div>
-      <div id="ttl-right" class="rope-ttl-badge hidden">15.0s</div>
-      <div id="aim-ttl-badge" class="aim-ttl-badge hidden">12.4s</div>
+      <!-- World-projected circular rope health meters near robot body + live aim stretch-health preview -->
+      <div id="rope-meter-left" class="rope-ring-meter hidden" aria-label="Left rope health">
+        <svg viewBox="0 0 36 36" width="34" height="34">
+          <circle class="ring-bg" cx="18" cy="18" r="13"></circle>
+          <circle id="rope-arc-left" class="ring-arc" cx="18" cy="18" r="13"></circle>
+        </svg>
+        <span id="rope-pct-left" class="ring-text">100</span>
+      </div>
+      <div id="rope-meter-right" class="rope-ring-meter hidden" aria-label="Right rope health">
+        <svg viewBox="0 0 36 36" width="34" height="34">
+          <circle class="ring-bg" cx="18" cy="18" r="13"></circle>
+          <circle id="rope-arc-right" class="ring-arc" cx="18" cy="18" r="13"></circle>
+        </svg>
+        <span id="rope-pct-right" class="ring-text">100</span>
+      </div>
+      <div id="aim-health-badge" class="aim-ttl-badge hidden">3.4m • 82%</div>
 
       <!-- HUD -->
       <header id="hud" class="hud hidden">
@@ -109,15 +121,15 @@
             <div id="difficulty-picker" class="difficulty-picker">
               <button class="diff-btn" data-diff="easy">
                 <span class="diff-name">CADET</span>
-                <span class="diff-meta">Longer TTL • steady fuel</span>
+                <span class="diff-meta">Durable elastic • steady fuel</span>
               </button>
               <button class="diff-btn selected" data-diff="normal">
                 <span class="diff-name">GEOLOGIST</span>
-                <span class="diff-meta">Balanced TTL • standard</span>
+                <span class="diff-meta">Balanced elastic • standard</span>
               </button>
               <button class="diff-btn" data-diff="hard">
                 <span class="diff-name">ABYSSAL</span>
-                <span class="diff-meta">Short TTL • scarce fuel</span>
+                <span class="diff-meta">Brittle elastic • scarce fuel</span>
               </button>
             </div>
           </div>
@@ -125,15 +137,15 @@
           <div class="how-to">
             <div class="how-step">
               <span class="step-num">1</span>
-              <span><strong>Hold &amp; release</strong> to drop your <strong class="pink-text">pink active leg</strong>, build swing momentum, and shoot onto the nearest rock surface.</span>
+              <span>Each turn gives your <strong class="pink-text">pink leg</strong> a random elastic rope size (shown by the <strong>pink circle</strong>). Stretch it past the circle to snap back &amp; hoist yourself upward!</span>
             </div>
             <div class="how-step">
               <span class="step-num">2</span>
-              <span><strong>Shorter ropes last much longer</strong> (up to 30s) — long reaches deteriorate rapidly, and extreme distances <strong>crack instantly</strong>!</span>
+              <span><strong>No timers</strong> — ropes wear only when stretched or rubbing rocks. Longer stretches give bigger lift but cost more rope health (over-stretching cracks instantly!).</span>
             </div>
             <div class="how-step">
               <span class="step-num">3</span>
-              <span>Watch your <strong>hull impacts</strong> &amp; ropes rubbing rocks (drains TTL faster). Use <strong>RMB / A-D / touch pads</strong> to thruster-swing and <strong>scroll / pinch</strong> to zoom.</span>
+              <span>Watch each rope's <strong>circular health ring</strong> and your hull bar. Use <strong>RMB / A-D / touch pads</strong> to thruster-swing and <strong>scroll / pinch</strong> to zoom.</span>
             </div>
           </div>
           <button id="play-btn" class="primary-btn">BEGIN ASCENT</button>
