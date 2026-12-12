@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0d111a" />
+    <title>Elastor — Unit GEO-07 Deep Core Escape</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="canvas-container"></div>
+
+      <!-- HUD -->
+      <header id="hud" class="hud hidden">
+        <div class="hud-left">
+          <div class="stat-pill height-pill">
+            <span class="stat-label">ASCENT</span>
+            <span id="height-value" class="stat-value">0.0m</span>
+          </div>
+          <div class="stat-pill best-pill">
+            <span class="stat-label">BEST</span>
+            <span id="best-value" class="stat-value">0.0m</span>
+          </div>
+          <div id="strata-pill" class="strata-pill">Basalt Fissure</div>
+        </div>
+
+        <div class="hud-center">
+          <div id="turn-pill" class="turn-pill">
+            <span class="turn-dot"></span>
+            <span id="turn-label">◀ LEFT LEG</span>
+          </div>
+          <div class="vitals-row">
+            <div id="hull-meter" class="vital-meter hull-meter" aria-label="Hull health" title="Hull Health">
+              <span class="vital-icon">♥</span>
+              <div class="vital-track">
+                <div id="hull-fill" class="vital-fill hull-fill" style="width: 100%"></div>
+              </div>
+              <span id="hull-pct" class="vital-pct">100%</span>
+            </div>
+            <div id="fuel-meter" class="vital-meter fuel-meter" aria-label="Thruster fuel" title="Thruster Fuel">
+              <span class="vital-icon">⚡</span>
+              <div class="vital-track">
+                <div id="fuel-fill" class="vital-fill fuel-fill" style="width: 100%"></div>
+              </div>
+              <span id="fuel-pct" class="vital-pct">100%</span>
+            </div>
+          </div>
+          <div id="merge-timer-pill" class="merge-timer-pill hidden">
+            <span>⚡ MERGED TETHER</span>
+            <span id="merge-timer-val">5.0s</span>
+          </div>
+        </div>
+
+        <div class="hud-right">
+          <button id="zoom-btn" class="zoom-btn hidden" title="Reset Zoom (0)" aria-label="Reset Zoom">1.0×</button>
+          <button id="mute-btn" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">
+            <svg id="sound-on-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+            <svg id="sound-off-icon" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <line x1="23" y1="9" x2="17" y2="15"></line>
+              <line x1="17" y1="9" x2="23" y2="15"></line>
+            </svg>
+          </button>
+          <button id="restart-btn" class="icon-btn" title="Restart Mission (R)" aria-label="Restart">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+              <path d="M3 3v5h5"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Floating gameplay hint -->
+      <div id="hint-banner" class="hint-banner hidden">
+        <span id="hint-text">Pick a tether spool below to set your reach!</span>
+      </div>
+
+      <!-- Bottom Tactical Bar: Mobile Swing Pads + Rope Spool Hand Selector -->
+      <div id="bottom-bar" class="bottom-bar hidden">
+        <button id="swing-left-btn" class="swing-pad" aria-label="Swing Left">◀ SWING</button>
+
+        <div id="rope-tray" class="rope-tray">
+          <div id="rope-tray-label" class="rope-tray-label">PICK TETHER SPOOL</div>
+          <div id="rope-cards" class="rope-cards"></div>
+          <div class="desktop-swing-tip">RMB or A/D: Thruster swing • Wheel: Zoom • 1–4: Pick spool</div>
+        </div>
+
+        <button id="swing-right-btn" class="swing-pad" aria-label="Swing Right">SWING ▶</button>
+      </div>
+
+      <!-- Status toast (e.g. SPIKE HIT! / +FUEL / NEW BEST!) -->
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- Title Overlay -->
+      <div id="title-overlay" class="overlay">
+        <div class="card">
+          <div class="badge">DEEP CORE SURVEY // UNIT GEO-07</div>
+          <h1 class="title">ELASTOR</h1>
+          <p class="story-log">
+            Seismic collapse terminated the deep geological survey 2,400m underground. Carry your
+            precious bioluminescent core sample back to the surface using polymer tether spools and
+            scavenged thruster fuel canisters.
+          </p>
+
+          <div class="difficulty-section">
+            <div class="section-label">SELECT RECOVERY PROFILE</div>
+            <div id="difficulty-picker" class="difficulty-picker">
+              <button class="diff-btn" data-diff="easy">
+                <span class="diff-name">CADET</span>
+                <span class="diff-meta">4 spools • 7s merge</span>
+              </button>
+              <button class="diff-btn selected" data-diff="normal">
+                <span class="diff-name">GEOLOGIST</span>
+                <span class="diff-meta">3 spools • 5s merge</span>
+              </button>
+              <button class="diff-btn" data-diff="hard">
+                <span class="diff-name">ABYSSAL</span>
+                <span class="diff-meta">2 spools • 3.5s merge</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="how-to">
+            <div class="how-step">
+              <span class="step-num">1</span>
+              <span><strong>Pick a spool</strong> from your belt to set the <strong class="pink-text">pink leg's</strong> reach. Short spools hoist firmly; long spools stretch further. Every shot refills a new spool!</span>
+            </div>
+            <div class="how-step">
+              <span class="step-num">2</span>
+              <span><strong>Shoot beyond the circle</strong> to launch a detached rope arrow that sticks &amp; hangs from distant rock — then catch <strong>any part</strong> of the hanging rope to merge (limited lifespan!).</span>
+            </div>
+            <div class="how-step">
+              <span class="step-num">3</span>
+              <span><strong>Right-click</strong> (or <strong>A/D</strong> / touch pads) to thruster-swing; <strong>scroll / pinch</strong> to zoom out &amp; plan.</span>
+            </div>
+          </div>
+          <button id="play-btn" class="primary-btn">BEGIN ASCENT</button>
+        </div>
+      </div>
+
+      <!-- Game Over Overlay -->
+      <div id="gameover-overlay" class="overlay hidden">
+        <div class="card">
+          <div id="new-best-badge" class="badge badge-gold hidden">NEW RECORD ASCENT!</div>
+          <h2 class="gameover-title">SIGNAL LOST</h2>
+          <p id="gameover-reason" class="subtitle">GEO-07 hull breached by a crystal shear tip.</p>
+          <div class="score-grid">
+            <div class="score-box">
+              <span class="score-label">ASCENT REACHED</span>
+              <span id="final-height" class="score-num">0.0m</span>
+            </div>
+            <div class="score-box">
+              <span class="score-label">BEST ASCENT</span>
+              <span id="final-best" class="score-num">0.0m</span>
+            </div>
+          </div>
+          <div class="gameover-actions">
+            <button id="retry-btn" class="primary-btn">RELAUNCH GEO-07</button>
+            <button id="menu-btn" class="secondary-btn">CHANGE PROFILE</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
