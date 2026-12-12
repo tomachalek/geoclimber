@@ -2,130 +2,56 @@ import { PHYSICS } from './constants';
 import type {
   AimPreview,
   CollisionEvent,
-  FlyingRopeArrow,
   FuelBottle,
-  HangingRope,
   LegId,
   PhysicsStepResult,
   RobotState,
   RockChunk,
   RockSegment,
-  RopeOption,
   RopeSnapEvent,
   ThreadState,
   Vec2,
 } from './types';
 
-export const ARROW_MAX_FLIGHT_DIST = 28.0;
-export const ARROW_FLIGHT_SPEED = 28.0;
-
-export function getHangingRopeTail(rope: HangingRope): Vec2 {
-  const len = rope.length * Math.max(0.05, rope.unspoolProgress);
-  return {
-    x: rope.anchor.x + Math.sin(rope.angle) * len,
-    y: rope.anchor.y - Math.cos(rope.angle) * len,
-  };
-}
-
-export interface ArrowStepEvents {
-  stuck: Array<{ rope: HangingRope }>;
-  missed: Array<{ pos: Vec2 }>;
-}
-
-export function stepArrowsAndHangingRopes(
-  arrows: FlyingRopeArrow[],
-  hangingRopes: HangingRope[],
-  dt: number,
-  nextHangingId: () => number,
-  minKeepY: number
-): ArrowStepEvents {
-  const events: ArrowStepEvents = { stuck: [], missed: [] };
-
-  // 1. Advance flying detached rope arrows
-  for (let i = arrows.length - 1; i >= 0; i--) {
-    const a = arrows[i];
-    const step = a.speed * dt;
-    a.traveled += step;
-
-    if (a.hitPoint && a.traveled >= a.hitDist) {
-      // Arrow stuck to distant rock! Converts into a dangling hanging rope!
-      const impactSway = Math.max(-0.55, Math.min(0.55, a.dir.x * 0.45));
-      const newRope: HangingRope = {
-        id: nextHangingId(),
-        anchor: { ...a.hitPoint },
-        anchorNormal: { ...a.hitNormal },
-        length: a.spoolLength,
-        thicknessScale: a.thicknessScale,
-        angle: impactSway * 0.35,
-        omega: impactSway * 2.4,
-        unspoolProgress: 0.12,
-      };
-      hangingRopes.push(newRope);
-      events.stuck.push({ rope: newRope });
-      arrows.splice(i, 1);
-      continue;
-    }
-
-    if (a.traveled >= a.maxDist) {
-      events.missed.push({ pos: { ...a.pos } });
-      arrows.splice(i, 1);
-      continue;
-    }
-
-    a.pos.x = a.origin.x + a.dir.x * a.traveled;
-    a.pos.y = a.origin.y + a.dir.y * a.traveled;
-  }
-
-  // 2. Step dangling hanging ropes (unfurl + damped pendulum sway)
-  const g = Math.abs(PHYSICS.GRAVITY);
-  for (let i = hangingRopes.length - 1; i >= 0; i--) {
-    const r = hangingRopes[i];
-    if (r.anchor.y < minKeepY) {
-      hangingRopes.splice(i, 1);
-      continue;
-    }
-    if (r.unspoolProgress < 1) {
-      r.unspoolProgress = Math.min(1, r.unspoolProgress + dt * 4.2);
-    }
-    const effLen = Math.max(1.0, r.length * r.unspoolProgress);
-    const alpha = -(g / effLen) * Math.sin(r.angle) - 1.65 * r.omega;
-    r.omega += alpha * dt;
-    r.angle += r.omega * dt;
-  }
-
-  // Keep hanging rope count tidy if player fires tons of them
-  while (hangingRopes.length > 14) {
-    hangingRopes.shift();
-  }
-
-  return events;
+/**
+ * Non-linear rope lifespan (TTL in seconds) based on attachment distance:
+ * - Short nearby grabs (2-4m): generous 18-30s to think & plan
+ * - Medium grabs (5-7m): brisk 6-14s climbing pace
+ * - Long "cheat" grabs (9-11.5m): collapses sharply to ~0.2-2.2s
+ * - Beyond ROPE_HARD_SNAP_DIST (12.5m): returns 0 -> instant crack!
+ */
+export function computeRopeTTL(distance: number, ttlMult = 1.0): number {
+  if (distance >= PHYSICS.ROPE_HARD_SNAP_DIST) return 0;
+  const u = Math.max(
+    0,
+    Math.min(
+      1,
+      (distance - PHYSICS.ROPE_SHORT_DIST) /
+        (PHYSICS.ROPE_HARD_SNAP_DIST - PHYSICS.ROPE_SHORT_DIST)
+    )
+  );
+  const raw = PHYSICS.ROPE_MAX_TTL * ttlMult * Math.pow(1 - u, PHYSICS.ROPE_TTL_EXPONENT);
+  return raw < PHYSICS.ROPE_MIN_VIABLE_TTL ? 0 : raw;
 }
 
 /**
- * Computes material properties for a tether spool based on its length:
- * - Short spools: thick, firm, high-tension power winches (strong upward pull, low sag)
- * - Long spools: thin, stretchy bungee lines (long reach, lively stretch, gentle pull)
+ * Smooth physical material properties by rope length:
+ * short ropes are firmer and hoist higher; long ropes are thinner and stretchier.
  */
-export function buildRopeOption(id: number, rawLength: number): RopeOption {
-  const length = Math.round(rawLength * 10) / 10;
-  const t = Math.max(0, Math.min(1, (length - 3.0) / (8.0 - 3.0)));
-
-  const springK = 84 - t * 50; // 84 (short/firm) -> 34 (long/stretchy)
-  const springDamping = 7.2 - t * 3.6; // 7.2 -> 3.6
-  const retractFactor = 0.68 + t * 0.24; // 0.68 (32% hoist!) -> 0.92 (8% gentle)
-  const retractSpeed = 5.2 - t * 2.6; // 5.2 -> 2.6
-  const thicknessScale = 1.32 - t * 0.54; // 1.32 (thick) -> 0.78 (thin)
-  const pullTier: 1 | 2 | 3 = length <= 4.6 ? 3 : length <= 6.3 ? 2 : 1;
-
+export function computeRopeMaterial(distance: number): {
+  springK: number;
+  springDamping: number;
+  retractFactor: number;
+  retractSpeed: number;
+  thicknessScale: number;
+} {
+  const t = Math.max(0, Math.min(1, (distance - 2.5) / (10.5 - 2.5)));
   return {
-    id,
-    length,
-    springK,
-    springDamping,
-    retractFactor,
-    retractSpeed,
-    thicknessScale,
-    pullTier,
+    springK: 80 - t * 46, // 80 -> 34
+    springDamping: 7.0 - t * 3.4, // 7.0 -> 3.6
+    retractFactor: 0.72 + t * 0.2, // 0.72 -> 0.92
+    retractSpeed: 4.8 - t * 2.2, // 4.8 -> 2.6
+    thicknessScale: 1.24 - t * 0.48, // 1.24 -> 0.76
   };
 }
 
@@ -201,20 +127,14 @@ function closestPointOnPoints(
   ax: number,
   ay: number,
   bx: number,
-  by: number,
-  minT = 0,
-  maxT = 1
-): { point: Vec2; t: number } {
+  by: number
+): Vec2 {
   const abx = bx - ax;
   const aby = by - ay;
   const abLenSq = abx * abx + aby * aby;
-  if (abLenSq < 1e-8) return { point: { x: ax, y: ay }, t: minT };
-  const rawT = ((px - ax) * abx + (py - ay) * aby) / abLenSq;
-  const t = Math.max(minT, Math.min(maxT, rawT));
-  return {
-    point: { x: ax + abx * t, y: ay + aby * t },
-    t,
-  };
+  if (abLenSq < 1e-8) return { x: ax, y: ay };
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / abLenSq));
+  return { x: ax + abx * t, y: ay + aby * t };
 }
 
 function segmentIntersectionPoint(
@@ -257,10 +177,10 @@ function segmentToSegmentDist(
   const inter = segmentIntersectionPoint(ax, ay, bx, by, cx, cy, dx, dy);
   if (inter) return { dist: 0, point: inter };
 
-  const c1 = closestPointOnPoints(ax, ay, cx, cy, dx, dy).point;
-  const c2 = closestPointOnPoints(bx, by, cx, cy, dx, dy).point;
-  const c3 = closestPointOnPoints(cx, cy, ax, ay, bx, by).point;
-  const c4 = closestPointOnPoints(dx, dy, ax, ay, bx, by).point;
+  const c1 = closestPointOnPoints(ax, ay, cx, cy, dx, dy);
+  const c2 = closestPointOnPoints(bx, by, cx, cy, dx, dy);
+  const c3 = closestPointOnPoints(cx, cy, ax, ay, bx, by);
+  const c4 = closestPointOnPoints(dx, dy, ax, ay, bx, by);
 
   const candidates: Array<{ d: number; p: Vec2 }> = [
     { d: Math.hypot(ax - c1.x, ay - c1.y), p: c1 },
@@ -277,9 +197,7 @@ export function computeAimPreview(
   activeLeg: LegId,
   crosshairWorld: Vec2,
   chunks: RockChunk[],
-  maxLength: number = PHYSICS.MAX_THREAD_LENGTH,
-  threads?: Record<LegId, ThreadState>,
-  hangingRopes?: HangingRope[]
+  ttlMult = 1.0
 ): AimPreview {
   const origin = getSocketWorldPos(robot, activeLeg);
   let dx = crosshairWorld.x - origin.x;
@@ -293,23 +211,27 @@ export function computeAimPreview(
   }
 
   const dir = { x: dx / len, y: dy / len };
-  const maxLen = maxLength;
+  const maxSearch = 28.0;
 
-  // 1. Check rock surface hit inside direct circle (maxLen)
-  let rockHit = raycastRock(origin, dir, maxLen, chunks);
+  let hit = raycastRock(origin, dir, maxSearch, chunks);
 
-  // Subtle mobile-friendly edge assist for rock surfaces inside circle
-  if (!rockHit && len <= maxLen + 0.5) {
+  // Subtle edge assist when cursor is right next to a nearby rock face
+  if ((!hit || hit.distance > PHYSICS.ROPE_HARD_SNAP_DIST) && len <= PHYSICS.ROPE_HARD_SNAP_DIST) {
     let bestSnapDist = 0.42;
     let snapTarget: Vec2 | null = null;
     for (const chunk of chunks) {
-      if (chunk.yEnd < origin.y - maxLen - 2 || chunk.yStart > origin.y + maxLen + 2) continue;
+      if (
+        chunk.yEnd < origin.y - PHYSICS.ROPE_HARD_SNAP_DIST - 2 ||
+        chunk.yStart > origin.y + PHYSICS.ROPE_HARD_SNAP_DIST + 2
+      ) {
+        continue;
+      }
       for (const seg of chunk.segments) {
         const cp = closestPointOnSegment(crosshairWorld.x, crosshairWorld.y, seg);
         const distToCursor = Math.hypot(cp.x - crosshairWorld.x, cp.y - crosshairWorld.y);
         if (distToCursor < bestSnapDist) {
           const distToOrigin = Math.hypot(cp.x - origin.x, cp.y - origin.y);
-          if (distToOrigin <= maxLen && distToOrigin > 0.3) {
+          if (distToOrigin < PHYSICS.ROPE_HARD_SNAP_DIST && distToOrigin > 0.3) {
             bestSnapDist = distToCursor;
             snapTarget = cp;
           }
@@ -320,235 +242,59 @@ export function computeAimPreview(
       const sdx = snapTarget.x - origin.x;
       const sdy = snapTarget.y - origin.y;
       const slen = Math.hypot(sdx, sdy) || 1;
-      rockHit = raycastRock(origin, { x: sdx / slen, y: sdy / slen }, maxLen, chunks);
+      const snappedHit = raycastRock(origin, { x: sdx / slen, y: sdy / slen }, maxSearch, chunks);
+      if (snappedHit && (!hit || snappedHit.distance < hit.distance)) {
+        hit = snappedHit;
+      }
     }
   }
 
-  const rayEnd = {
-    x: origin.x + dir.x * maxLen,
-    y: origin.y + dir.y * maxLen,
-  };
-
-  // 2. Check catching ANY part of a dangling HangingRope inside the circle!
-  if (hangingRopes && hangingRopes.length > 0) {
-    let bestHangingScore = Infinity;
-    let bestHanging: { rope: HangingRope; point: Vec2; dist: number } | null = null;
-
-    for (const rope of hangingRopes) {
-      const tail = getHangingRopeTail(rope);
-      // Closest point on the hanging rope to crosshair (any part from near anchor to dangling end!)
-      const nearCursor = closestPointOnPoints(
-        crosshairWorld.x,
-        crosshairWorld.y,
-        rope.anchor.x,
-        rope.anchor.y,
-        tail.x,
-        tail.y,
-        0.04,
-        1.0
-      );
-      const cursorDist = Math.hypot(
-        nearCursor.point.x - crosshairWorld.x,
-        nearCursor.point.y - crosshairWorld.y
-      );
-      const originDist = Math.hypot(
-        nearCursor.point.x - origin.x,
-        nearCursor.point.y - origin.y
-      );
-
-      let candidate: Vec2 | null = null;
-      let score = cursorDist;
-
-      if (cursorDist <= 0.85 && originDist >= 0.35 && originDist <= maxLen) {
-        candidate = nearCursor.point;
-      } else {
-        // Also check direct ray intersection with the hanging rope inside circle
-        const inter = segmentIntersectionPoint(
-          origin.x,
-          origin.y,
-          rayEnd.x,
-          rayEnd.y,
-          rope.anchor.x,
-          rope.anchor.y,
-          tail.x,
-          tail.y
-        );
-        if (inter) {
-          const d = Math.hypot(inter.x - origin.x, inter.y - origin.y);
-          if (d >= 0.35 && d <= maxLen && (!rockHit || d < rockHit.distance + 0.25)) {
-            candidate = inter;
-            score = 0.5 + d * 0.05;
-          }
-        }
-      }
-
-      if (candidate) {
-        const cdx = candidate.x - origin.x;
-        const cdy = candidate.y - origin.y;
-        const cDist = Math.hypot(cdx, cdy) || 1;
-        const blocker = raycastRock(
-          origin,
-          { x: cdx / cDist, y: cdy / cDist },
-          Math.max(0.1, cDist - 0.14),
-          chunks
-        );
-        if (!blocker && score < bestHangingScore) {
-          bestHangingScore = score;
-          bestHanging = { rope, point: candidate, dist: cDist };
-        }
-      }
-    }
-
-    if (bestHanging) {
-      const sdx = bestHanging.point.x - origin.x;
-      const sdy = bestHanging.point.y - origin.y;
-      const sDist = bestHanging.dist || 1;
+  if (hit) {
+    const predictedTtl = computeRopeTTL(hit.distance, ttlMult);
+    if (predictedTtl > 0) {
       return {
         crosshair: crosshairWorld,
         origin,
-        maxLength: maxLen,
         hasValidHit: true,
-        hitKind: 'hanging_rope',
-        hangingRopeId: bestHanging.rope.id,
-        hitPoint: bestHanging.point,
-        hitNormal: { x: -sdx / sDist, y: -sdy / sDist },
-        rayEnd,
-        distance: sDist,
+        willSnapInstantly: false,
+        predictedTtl,
+        hitPoint: hit.point,
+        hitNormal: hit.normal,
+        distance: hit.distance,
       };
     }
-  }
 
-  // 3. Check splicing onto the robot's OTHER attached rope inside the circle
-  if (threads) {
-    const otherLeg: LegId = activeLeg === 'L' ? 'R' : 'L';
-    const otherThread = threads[otherLeg];
-    if (otherThread.status === 'ATTACHED') {
-      const otherSocket = getSocketWorldPos(robot, otherLeg);
-      const otherAnchor = otherThread.anchor;
-      const ropeLen = Math.hypot(otherAnchor.x - otherSocket.x, otherAnchor.y - otherSocket.y);
-
-      if (ropeLen > 0.9) {
-        const nearCursor = closestPointOnPoints(
-          crosshairWorld.x,
-          crosshairWorld.y,
-          otherSocket.x,
-          otherSocket.y,
-          otherAnchor.x,
-          otherAnchor.y,
-          0.25,
-          0.96
-        );
-        const cursorToRopeDist = Math.hypot(
-          nearCursor.point.x - crosshairWorld.x,
-          nearCursor.point.y - crosshairWorld.y
-        );
-        const originToSpliceDist = Math.hypot(
-          nearCursor.point.x - origin.x,
-          nearCursor.point.y - origin.y
-        );
-
-        if (
-          cursorToRopeDist <= 0.65 &&
-          originToSpliceDist >= 0.55 &&
-          originToSpliceDist <= maxLen
-        ) {
-          const sdx = nearCursor.point.x - origin.x;
-          const sdy = nearCursor.point.y - origin.y;
-          const sDist = originToSpliceDist || 1;
-          const blocker = raycastRock(
-            origin,
-            { x: sdx / sDist, y: sdy / sDist },
-            Math.max(0.1, sDist - 0.12),
-            chunks
-          );
-          if (!blocker) {
-            return {
-              crosshair: crosshairWorld,
-              origin,
-              maxLength: maxLen,
-              hasValidHit: true,
-              hitKind: 'rope',
-              hangingRopeId: null,
-              hitPoint: nearCursor.point,
-              hitNormal: { x: -sdx / sDist, y: -sdy / sDist },
-              rayEnd,
-              distance: sDist,
-            };
-          }
-        }
-      }
-    }
-  }
-
-  // 4. Direct rock hit inside circle
-  if (rockHit) {
+    // Rock is too far -> shooting will crack instantly at max snap distance!
+    const snapDist = Math.min(hit.distance, PHYSICS.ROPE_HARD_SNAP_DIST);
     return {
       crosshair: crosshairWorld,
       origin,
-      maxLength: maxLen,
-      hasValidHit: true,
-      hitKind: 'rock',
-      hangingRopeId: null,
-      hitPoint: rockHit.point,
-      hitNormal: rockHit.normal,
-      rayEnd,
-      distance: rockHit.distance,
+      hasValidHit: false,
+      willSnapInstantly: true,
+      predictedTtl: 0,
+      hitPoint: {
+        x: origin.x + dir.x * snapDist,
+        y: origin.y + dir.y * snapDist,
+      },
+      hitNormal: { x: -dir.x, y: -dir.y },
+      distance: hit.distance,
     };
   }
 
-  // 5. Beyond the circle -> ANY distance can be fired as a detached flying rope arrow!
-  const distantRockHit = raycastRock(origin, dir, ARROW_MAX_FLIGHT_DIST, chunks);
-  if (distantRockHit) {
-    return {
-      crosshair: crosshairWorld,
-      origin,
-      maxLength: maxLen,
-      hasValidHit: true,
-      hitKind: 'arrow_rock',
-      hangingRopeId: null,
-      hitPoint: distantRockHit.point,
-      hitNormal: distantRockHit.normal,
-      rayEnd,
-      distance: distantRockHit.distance,
-    };
-  }
-
+  // Open space -> cracks instantly at snap limit
   return {
     crosshair: crosshairWorld,
     origin,
-    maxLength: maxLen,
     hasValidHit: false,
-    hitKind: 'arrow_miss',
-    hangingRopeId: null,
+    willSnapInstantly: true,
+    predictedTtl: 0,
     hitPoint: {
-      x: origin.x + dir.x * ARROW_MAX_FLIGHT_DIST,
-      y: origin.y + dir.y * ARROW_MAX_FLIGHT_DIST,
+      x: origin.x + dir.x * PHYSICS.ROPE_HARD_SNAP_DIST,
+      y: origin.y + dir.y * PHYSICS.ROPE_HARD_SNAP_DIST,
     },
     hitNormal: { x: -dir.x, y: -dir.y },
-    rayEnd,
-    distance: ARROW_MAX_FLIGHT_DIST,
+    distance: PHYSICS.ROPE_HARD_SNAP_DIST,
   };
-}
-
-/**
- * Samples rays across the upper hemisphere from origin to find the closest reachable rock distance,
- * used so random rope deals always include at least one viable length.
- */
-export function findNearestUpwardRockDistance(
-  origin: Vec2,
-  chunks: RockChunk[],
-  maxSearchDist = 10.5
-): number {
-  let nearest = maxSearchDist;
-  const rays = 14;
-  for (let i = 0; i <= rays; i++) {
-    const angle = -0.26 + (i / rays) * (Math.PI + 0.52);
-    const hit = raycastRock(origin, { x: Math.cos(angle), y: Math.sin(angle) }, maxSearchDist, chunks);
-    if (hit && hit.distance < nearest) {
-      nearest = hit.distance;
-    }
-  }
-  return nearest;
 }
 
 export function collectFuelBottles(robot: RobotState, chunks: RockChunk[]): FuelBottle[] {
@@ -631,7 +377,8 @@ export function stepPhysics(
   chunks: RockChunk[],
   dt: number,
   swingInput = 0,
-  fuelBurnRate = 28
+  fuelBurnRate = 28,
+  tickRopeTtl = true
 ): PhysicsStepResult {
   const collisions: CollisionEvent[] = [];
   const snaps: RopeSnapEvent[] = [];
@@ -651,7 +398,7 @@ export function stepPhysics(
     robot.winceTimer = Math.max(0, robot.winceTimer - dt);
   }
 
-  // Update rope obstacle abrasion and merged-rope deterioration timers once per frame
+  // Unified rope deterioration: TTL always ticks down, AND jumps down much faster when touching rocks in its middle!
   const robotSpeed = Math.hypot(robot.vel.x, robot.vel.y);
   for (const legId of ['L', 'R'] as const) {
     const thread = threads[legId];
@@ -662,54 +409,35 @@ export function stepPhysics(
     }
 
     const sock = getSocketWorldPos(robot, legId);
-
-    // 1. Merged/spliced rope countdown deterioration
-    if (thread.isMerged) {
-      thread.mergeTimer = Math.max(0, thread.mergeTimer - dt);
-      if (thread.mergeTimer <= 0) {
-        thread.status = 'DETACHED';
-        thread.isMerged = false;
-        thread.isAbrading = false;
-        thread.abradePoint = null;
-        snaps.push({
-          legId,
-          reason: 'decay',
-          point: {
-            x: (sock.x + thread.anchor.x) * 0.5,
-            y: (sock.y + thread.anchor.y) * 0.5,
-          },
-        });
-        continue;
-      }
-    }
-
-    // 2. Rope touching/rubbing against an obstacle thins until it cracks!
     const contact = findRopeObstacleContact(sock, thread.anchor, chunks);
-    if (contact) {
-      thread.isAbrading = true;
-      thread.abradePoint = contact;
-      const drain =
-        (PHYSICS.ROPE_ABRADE_BASE_RATE + robotSpeed * PHYSICS.ROPE_ABRADE_SPEED_RATE) * dt;
-      thread.integrity = Math.max(0, thread.integrity - drain);
+    thread.isAbrading = contact !== null;
+    thread.abradePoint = contact;
 
-      if (thread.integrity <= 0) {
+    if (tickRopeTtl) {
+      let ttlDrain = dt;
+      if (contact) {
+        ttlDrain +=
+          (PHYSICS.ROPE_ABRADE_EXTRA_TTL_BASE +
+            robotSpeed * PHYSICS.ROPE_ABRADE_EXTRA_TTL_SPEED) *
+          dt;
+      }
+
+      thread.ttl = Math.max(0, thread.ttl - ttlDrain);
+      if (thread.ttl <= 0) {
+        const snapPt = contact ?? {
+          x: (sock.x + thread.anchor.x) * 0.5,
+          y: (sock.y + thread.anchor.y) * 0.5,
+        };
+        const reason = contact ? 'abrade' : 'ttl';
         thread.status = 'DETACHED';
-        thread.isMerged = false;
         thread.isAbrading = false;
         thread.abradePoint = null;
-        snaps.push({
-          legId,
-          reason: 'abrade',
-          point: contact,
-        });
+        snaps.push({ legId, reason, point: snapPt });
       }
-    } else {
-      thread.isAbrading = false;
-      thread.abradePoint = null;
     }
   }
 
-  // Collect nearby segments once per frame for body collision speed
+  // Collect nearby rock segments once per frame for body collision speed
   const nearbySegments: RockSegment[] = [];
   const cullPad = 3.5;
 
@@ -771,7 +499,7 @@ export function stepPhysics(
         let tension = thread.springK * stretch + thread.springDamping * stretchRate;
 
         const softMax = Math.min(
-          PHYSICS.MAX_THREAD_LENGTH * 1.25,
+          PHYSICS.ROPE_HARD_SNAP_DIST * 1.15,
           thread.restLength * PHYSICS.MAX_STRETCH_MULT
         );
         if (dist > softMax) {

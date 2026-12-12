@@ -1,15 +1,12 @@
 import { SoundEngine } from './audio';
 import { BIOMES, COLORS, DIFFICULTIES, PHYSICS } from './constants';
 import {
-  ARROW_FLIGHT_SPEED,
-  ARROW_MAX_FLIGHT_DIST,
-  buildRopeOption,
   collectFuelBottles,
   computeAimPreview,
-  findNearestUpwardRockDistance,
+  computeRopeMaterial,
+  computeRopeTTL,
   getSocketWorldPos,
   raycastRock,
-  stepArrowsAndHangingRopes,
   stepPhysics,
 } from './physics';
 import { GameRenderer } from './renderer';
@@ -17,12 +14,9 @@ import type {
   AimPreview,
   DifficultyConfig,
   DifficultyId,
-  FlyingRopeArrow,
-  HangingRope,
   LegId,
   PlayPhase,
   RobotState,
-  RopeOption,
   ThreadState,
   Vec2,
 } from './types';
@@ -42,19 +36,6 @@ export class ElastorGame {
   private threads!: Record<LegId, ThreadState>;
   private activeLeg: LegId = 'L';
   private phase: PlayPhase = 'TITLE';
-
-  // Detached flying rope arrows & dangling hanging ropes in the cavern
-  private flyingArrows: FlyingRopeArrow[] = [];
-  private hangingRopes: HangingRope[] = [];
-  private nextArrowId = 1;
-  private nextHangingRopeId = 1;
-
-  // Persistent tether spool belt (used slot refills; others stay!)
-  private ropeHand: RopeOption[] = [];
-  private selectedRopeIndex: number | null = null;
-  private hoveredRopeIndex: number | null = null;
-  private lastRefilledIndex: number | null = null;
-  private nextRopeOptionId = 1;
 
   private maxHeight = 0;
   private bestHeight = 0;
@@ -96,6 +77,9 @@ export class ElastorGame {
 
   // DOM elements
   private readonly canvasContainer: HTMLElement;
+  private readonly ttlLeftEl: HTMLElement;
+  private readonly ttlRightEl: HTMLElement;
+  private readonly aimTtlBadgeEl: HTMLElement;
   private readonly hudEl: HTMLElement;
   private readonly heightValEl: HTMLElement;
   private readonly bestValEl: HTMLElement;
@@ -108,8 +92,6 @@ export class ElastorGame {
   private readonly fuelMeterEl: HTMLElement;
   private readonly fuelFillEl: HTMLElement;
   private readonly fuelPctEl: HTMLElement;
-  private readonly mergeTimerPillEl: HTMLElement;
-  private readonly mergeTimerValEl: HTMLElement;
   private readonly hintBannerEl: HTMLElement;
   private readonly hintTextEl: HTMLElement;
   private readonly toastEl: HTMLElement;
@@ -123,15 +105,15 @@ export class ElastorGame {
   private readonly soundOffIcon: HTMLElement;
   private readonly zoomBtnEl: HTMLElement;
   private readonly bottomBarEl: HTMLElement;
-  private readonly ropeTrayEl: HTMLElement;
-  private readonly ropeTrayLabelEl: HTMLElement;
-  private readonly ropeCardsEl: HTMLElement;
   private readonly swingLeftBtn: HTMLElement;
   private readonly swingRightBtn: HTMLElement;
   private readonly diffButtons: HTMLButtonElement[];
 
   constructor() {
     this.canvasContainer = document.getElementById('canvas-container')!;
+    this.ttlLeftEl = document.getElementById('ttl-left')!;
+    this.ttlRightEl = document.getElementById('ttl-right')!;
+    this.aimTtlBadgeEl = document.getElementById('aim-ttl-badge')!;
     this.hudEl = document.getElementById('hud')!;
     this.heightValEl = document.getElementById('height-value')!;
     this.bestValEl = document.getElementById('best-value')!;
@@ -144,8 +126,6 @@ export class ElastorGame {
     this.fuelMeterEl = document.getElementById('fuel-meter')!;
     this.fuelFillEl = document.getElementById('fuel-fill')!;
     this.fuelPctEl = document.getElementById('fuel-pct')!;
-    this.mergeTimerPillEl = document.getElementById('merge-timer-pill')!;
-    this.mergeTimerValEl = document.getElementById('merge-timer-val')!;
     this.hintBannerEl = document.getElementById('hint-banner')!;
     this.hintTextEl = document.getElementById('hint-text')!;
     this.toastEl = document.getElementById('toast')!;
@@ -159,9 +139,6 @@ export class ElastorGame {
     this.soundOffIcon = document.getElementById('sound-off-icon')!;
     this.zoomBtnEl = document.getElementById('zoom-btn')!;
     this.bottomBarEl = document.getElementById('bottom-bar')!;
-    this.ropeTrayEl = document.getElementById('rope-tray')!;
-    this.ropeTrayLabelEl = document.getElementById('rope-tray-label')!;
-    this.ropeCardsEl = document.getElementById('rope-cards')!;
     this.swingLeftBtn = document.getElementById('swing-left-btn')!;
     this.swingRightBtn = document.getElementById('swing-right-btn')!;
     this.diffButtons = Array.from(document.querySelectorAll('#difficulty-picker .diff-btn'));
@@ -230,12 +207,12 @@ export class ElastorGame {
       this.renderer.handleResize();
     });
 
-    // Mouse events handled independently of Pointer Events so LMB + RMB simultaneous chording ALWAYS works!
+    // Independent mouse events so LMB + RMB chording always works cleanly
     canvas.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('mouseup', this.onMouseUp);
 
-    // Touch events handled via Pointer Events (supporting single-finger aim + two-finger pinch/swipe zoom)
+    // Touch events (single-finger aim/swing + two-finger pinch/swipe zoom)
     canvas.addEventListener('pointerdown', this.onTouchPointerDown, { passive: false });
     window.addEventListener('pointermove', this.onTouchPointerMove, { passive: false });
     window.addEventListener('pointerup', this.onTouchPointerUp, { passive: false });
@@ -244,7 +221,7 @@ export class ElastorGame {
     // Mouse wheel tactical zoom
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
 
-    // Prevent context menu so right-click can be used smoothly for rope-swinging
+    // Prevent context menu during play so RMB can swing smoothly
     window.addEventListener('contextmenu', (e) => {
       if (this.phase !== 'TITLE' && this.phase !== 'GAME_OVER') {
         e.preventDefault();
@@ -292,7 +269,6 @@ export class ElastorGame {
     bindSwingPad(this.swingLeftBtn, 'L');
     bindSwingPad(this.swingRightBtn, 'R');
 
-    // Difficulty picker buttons
     for (const btn of this.diffButtons) {
       btn.addEventListener('click', () => {
         const diff = btn.dataset.diff as DifficultyId | undefined;
@@ -304,15 +280,14 @@ export class ElastorGame {
       });
     }
 
-    // Main menu / Game Over / HUD buttons
     document.getElementById('play-btn')!.addEventListener('click', () => {
       this.sound.unlock();
-      this.initRun('SELECT_ROPE');
+      this.initRun('TWO_LEGS');
     });
 
     document.getElementById('retry-btn')!.addEventListener('click', () => {
       this.sound.unlock();
-      this.initRun('SELECT_ROPE');
+      this.initRun('TWO_LEGS');
     });
 
     document.getElementById('menu-btn')!.addEventListener('click', () => {
@@ -322,7 +297,7 @@ export class ElastorGame {
 
     document.getElementById('restart-btn')!.addEventListener('click', () => {
       this.sound.unlock();
-      this.initRun('SELECT_ROPE');
+      this.initRun('TWO_LEGS');
     });
 
     document.getElementById('mute-btn')!.addEventListener('click', () => {
@@ -343,22 +318,13 @@ export class ElastorGame {
       } else if (e.code === 'Digit0') {
         this.setTargetZoom(1.0);
       } else if (e.code === 'KeyR' && this.phase !== 'TITLE') {
-        this.initRun('SELECT_ROPE');
+        this.initRun('TWO_LEGS');
       } else if ((e.code === 'Space' || e.code === 'Enter') && this.phase === 'TITLE') {
         this.sound.unlock();
-        this.initRun('SELECT_ROPE');
+        this.initRun('TWO_LEGS');
       } else if ((e.code === 'Space' || e.code === 'Enter') && this.phase === 'GAME_OVER') {
         this.sound.unlock();
-        this.initRun('SELECT_ROPE');
-      } else if (
-        (this.phase === 'SELECT_ROPE' || this.phase === 'TWO_LEGS') &&
-        (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4')
-      ) {
-        const idx = parseInt(e.code.replace('Digit', ''), 10) - 1;
-        if (idx >= 0 && idx < this.ropeHand.length) {
-          this.sound.unlock();
-          this.selectRopeOption(idx);
-        }
+        this.initRun('TWO_LEGS');
       }
     });
 
@@ -371,7 +337,7 @@ export class ElastorGame {
     });
   }
 
-  private initRun(targetPhase: 'TITLE' | 'SELECT_ROPE'): void {
+  private initRun(targetPhase: 'TITLE' | 'TWO_LEGS'): void {
     this.world.reset(Date.now(), this.difficulty.bottlesPerChunk);
     this.renderer.clearChunks();
 
@@ -397,21 +363,23 @@ export class ElastorGame {
     const chunks = this.world.ensureChunksForY(-18, 36);
     this.renderer.syncChunks(chunks);
 
-    // Attach both starting threads onto the initial left & right spiky rock outcrops
     const sockL = getSocketWorldPos(this.robot, 'L');
     const sockR = getSocketWorldPos(this.robot, 'R');
-    const hitL = raycastRock(sockL, { x: -0.82, y: 0.57 }, PHYSICS.MAX_THREAD_LENGTH, chunks);
-    const hitR = raycastRock(sockR, { x: 0.82, y: 0.57 }, PHYSICS.MAX_THREAD_LENGTH, chunks);
+    const hitL = raycastRock(sockL, { x: -0.82, y: 0.57 }, PHYSICS.ROPE_HARD_SNAP_DIST, chunks);
+    const hitR = raycastRock(sockR, { x: 0.82, y: 0.57 }, PHYSICS.ROPE_HARD_SNAP_DIST, chunks);
 
     const anchorL = hitL ? hitL.point : { x: -3.55, y: 2.5 };
     const normL = hitL ? hitL.normal : { x: 1, y: 0 };
     const distL = Math.hypot(anchorL.x - sockL.x, anchorL.y - sockL.y);
+    const matL = computeRopeMaterial(distL);
+    const ttlL = Math.max(12, computeRopeTTL(distL, this.difficulty.ttlMult));
 
     const anchorR = hitR ? hitR.point : { x: 3.55, y: 2.5 };
     const normR = hitR ? hitR.normal : { x: -1, y: 0 };
     const distR = Math.hypot(anchorR.x - sockR.x, anchorR.y - sockR.y);
+    const matR = computeRopeMaterial(distR);
+    const ttlR = Math.max(12, computeRopeTTL(distR, this.difficulty.ttlMult));
 
-    const startSpool = buildRopeOption(0, 5.2);
     this.threads = {
       L: {
         id: 'L',
@@ -421,19 +389,17 @@ export class ElastorGame {
         tipPos: { ...anchorL },
         restLength: Math.max(PHYSICS.MIN_REST_LENGTH, distL * 0.94),
         targetRestLength: Math.max(PHYSICS.MIN_REST_LENGTH, distL * 0.94),
-        springK: startSpool.springK,
-        springDamping: startSpool.springDamping,
-        retractSpeed: startSpool.retractSpeed,
-        thicknessScale: startSpool.thicknessScale,
-        integrity: 1,
+        springK: matL.springK,
+        springDamping: matL.springDamping,
+        retractSpeed: matL.retractSpeed,
+        thicknessScale: matL.thicknessScale,
+        ttl: ttlL,
+        maxTtl: ttlL,
         isAbrading: false,
         abradePoint: null,
-        isMerged: false,
-        mergeTimer: 0,
-        mergeMaxTime: 5,
         shootProgress: 1,
-        shootHitKind: 'rock',
-        targetHangingRopeId: null,
+        willSnapInstantly: false,
+        pendingTtl: ttlL,
         stretchRatio: 1,
       },
       R: {
@@ -444,25 +410,20 @@ export class ElastorGame {
         tipPos: { ...anchorR },
         restLength: Math.max(PHYSICS.MIN_REST_LENGTH, distR * 0.94),
         targetRestLength: Math.max(PHYSICS.MIN_REST_LENGTH, distR * 0.94),
-        springK: startSpool.springK,
-        springDamping: startSpool.springDamping,
-        retractSpeed: startSpool.retractSpeed,
-        thicknessScale: startSpool.thicknessScale,
-        integrity: 1,
+        springK: matR.springK,
+        springDamping: matR.springDamping,
+        retractSpeed: matR.retractSpeed,
+        thicknessScale: matR.thicknessScale,
+        ttl: ttlR,
+        maxTtl: ttlR,
         isAbrading: false,
         abradePoint: null,
-        isMerged: false,
-        mergeTimer: 0,
-        mergeMaxTime: 5,
         shootProgress: 1,
-        shootHitKind: 'rock',
-        targetHangingRopeId: null,
+        willSnapInstantly: false,
+        pendingTtl: ttlR,
         stretchRatio: 1,
       },
     };
-
-    this.flyingArrows = [];
-    this.hangingRopes = [];
 
     this.activeLeg = 'L';
     this.phase = targetPhase;
@@ -487,209 +448,28 @@ export class ElastorGame {
     this.swingRightBtn.classList.remove('active');
     this.accumulator = 0;
 
-    if (targetPhase === 'SELECT_ROPE') {
-      this.initRopeBelt();
-    } else {
-      this.ropeHand = [];
-      this.selectedRopeIndex = null;
-      this.hoveredRopeIndex = null;
-      this.lastRefilledIndex = null;
-    }
-
-    this.renderer.snapCamera(this.robot);
+    this.renderer.snapCamera(this.robot, 1.0);
     this.updateOverlays();
     this.updateHud();
     this.updateHint();
-  }
-
-  private randomSpoolLength(): number {
-    const minL = this.difficulty.minRopeLen;
-    const maxL = this.difficulty.maxRopeLen;
-    return minL + Math.random() * (maxL - minL);
-  }
-
-  /** Deals the initial persistent spool belt at run start with balanced short-to-long spread */
-  private initRopeBelt(): void {
-    const count = this.difficulty.ropeChoices;
-    const minL = this.difficulty.minRopeLen;
-    const maxL = this.difficulty.maxRopeLen;
-    const span = maxL - minL;
-
-    const lengths: number[] = [];
-    for (let i = 0; i < count; i++) {
-      // Stratified random bands so your opening belt has both short power spools and a long reach spool
-      const bandLow = minL + (i / count) * span;
-      const bandHigh = minL + ((i + 1) / count) * span;
-      lengths.push(bandLow + Math.random() * (bandHigh - bandLow));
-    }
-
-    this.ropeHand = lengths.map((len) => buildRopeOption(this.nextRopeOptionId++, len));
-    this.ensureBeltHasViableSpool(count - 1);
-    this.selectedRopeIndex = null;
-    this.hoveredRopeIndex = null;
-    this.lastRefilledIndex = null;
-    this.phase = 'SELECT_ROPE';
-    this.renderRopeCards();
-    this.updateOverlays();
-    this.updateHud();
-    this.updateHint();
-  }
-
-  /** Continuous conveyor belt: remove the spent spool, shift remaining left, and slide a brand-new spool onto the end! */
-  private consumeAndRefillSpool(usedIndex: number): void {
-    const idx =
-      usedIndex >= 0 && usedIndex < this.ropeHand.length ? usedIndex : 0;
-
-    // Remove used spool so remaining spools shift left cleanly
-    this.ropeHand.splice(idx, 1);
-
-    // Slight variety nudge relative to remaining belt spools
-    const minL = this.difficulty.minRopeLen;
-    const maxL = this.difficulty.maxRopeLen;
-    let newLen = this.randomSpoolLength();
-    if (this.ropeHand.length > 0) {
-      const allLong = this.ropeHand.every((o) => o.length > 6.0);
-      const allShort = this.ropeHand.every((o) => o.length < 4.8);
-      if (allLong && Math.random() < 0.65) {
-        newLen = minL + Math.random() * Math.min(2.0, (maxL - minL) * 0.45);
-      } else if (allShort && Math.random() < 0.65) {
-        newLen = maxL - Math.random() * Math.min(2.0, (maxL - minL) * 0.45);
-      }
-    }
-
-    // New spool arrives continuously at the right end of the belt
-    this.ropeHand.push(buildRopeOption(this.nextRopeOptionId++, newLen));
-    const newestIdx = this.ropeHand.length - 1;
-    this.ensureBeltHasViableSpool(newestIdx);
-
-    this.selectedRopeIndex = null;
-    this.hoveredRopeIndex = null;
-    this.lastRefilledIndex = newestIdx;
-    this.phase = 'SELECT_ROPE';
-    this.renderRopeCards();
-    this.updateOverlays();
-    this.updateHud();
-    this.updateHint();
-  }
-
-  private ensureBeltHasViableSpool(fallbackSlot: number): void {
-    const chunks = this.world.getAllActiveChunks();
-    const origin = getSocketWorldPos(this.robot, this.activeLeg);
-    const maxL = this.difficulty.maxRopeLen;
-    const nearestRock = findNearestUpwardRockDistance(origin, chunks, maxL + 1.5);
-    const minViable = Math.min(maxL, Math.max(this.difficulty.minRopeLen + 1.0, nearestRock + 0.9));
-
-    const longestInBelt = Math.max(...this.ropeHand.map((o) => o.length));
-    if (longestInBelt < minViable) {
-      const boosted = Math.min(
-        maxL,
-        minViable + Math.random() * Math.max(0.4, maxL - minViable)
-      );
-      this.ropeHand[fallbackSlot] = buildRopeOption(this.nextRopeOptionId++, boosted);
-    }
-  }
-
-  private getSelectedRopeOption(): RopeOption | null {
-    if (this.selectedRopeIndex === null) return null;
-    return this.ropeHand[this.selectedRopeIndex] ?? null;
-  }
-
-  private getSelectedRopeLength(): number | null {
-    return this.getSelectedRopeOption()?.length ?? null;
-  }
-
-  private selectRopeOption(index: number): void {
-    if (this.phase !== 'SELECT_ROPE' && this.phase !== 'TWO_LEGS') return;
-    if (index < 0 || index >= this.ropeHand.length) return;
-
-    this.selectedRopeIndex = index;
-    this.hoveredRopeIndex = null;
-    this.lastRefilledIndex = null;
-    this.phase = 'TWO_LEGS';
-    this.sound.playSelectRope();
-
-    this.renderRopeCards();
-    this.updateOverlays();
-    this.updateHud();
-    this.updateHint();
-  }
-
-  private renderRopeCards(): void {
-    this.ropeCardsEl.innerHTML = '';
-    const canPick = this.phase === 'SELECT_ROPE' || this.phase === 'TWO_LEGS';
-    const needsPick = this.phase === 'SELECT_ROPE';
-
-    this.ropeTrayEl.classList.toggle('needs-pick', needsPick);
-    const legName = this.activeLeg === 'L' ? 'LEFT' : 'RIGHT';
-    if (needsPick) {
-      this.ropeTrayLabelEl.textContent = `PICK TETHER SPOOL (${legName} LEG)`;
-    } else if (this.selectedRopeIndex !== null && this.ropeHand[this.selectedRopeIndex]) {
-      const len = this.ropeHand[this.selectedRopeIndex].length.toFixed(1);
-      this.ropeTrayLabelEl.textContent =
-        this.phase === 'TWO_LEGS'
-          ? `ARMED ${len}m — HOLD CAVERN TO SWING`
-          : `ACTIVE SPOOL: ${len}m`;
-    }
-
-    this.ropeHand.forEach((opt, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'rope-card';
-      const isSelected = this.selectedRopeIndex === idx;
-      if (isSelected) btn.classList.add('selected');
-      if (!canPick && !isSelected) btn.classList.add('locked-out');
-      if (this.lastRefilledIndex === idx) btn.classList.add('refilled');
-      btn.disabled = !canPick;
-
-      const pct = Math.max(
-        18,
-        Math.min(100, ((opt.length - 2.2) / (8.6 - 2.2)) * 100)
-      );
-      const pullLabel =
-        opt.pullTier === 3 ? '▲▲▲ FIRM' : opt.pullTier === 2 ? '▲▲ BAL' : '▲ FLEX';
-
-      btn.innerHTML = `
-        <span class="rope-card-key">${idx + 1}</span>
-        <span class="rope-card-len">${opt.length.toFixed(1)}m</span>
-        <div class="rope-card-bar-wrap">
-          <div class="rope-card-bar" style="width:${pct.toFixed(0)}%"></div>
-        </div>
-        <span class="rope-card-pull tier-${opt.pullTier}">${pullLabel}</span>
-      `;
-
-      btn.addEventListener('pointerenter', () => {
-        if (this.phase === 'SELECT_ROPE') {
-          this.hoveredRopeIndex = idx;
-        }
-      });
-      btn.addEventListener('pointerleave', () => {
-        if (this.hoveredRopeIndex === idx) {
-          this.hoveredRopeIndex = null;
-        }
-      });
-      btn.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
-      });
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.sound.unlock();
-        this.selectRopeOption(idx);
-      });
-
-      this.ropeCardsEl.appendChild(btn);
-    });
   }
 
   private updateOverlays(): void {
     const isTitle = this.phase === 'TITLE';
     const isGameOver = this.phase === 'GAME_OVER';
-    const showDefaultCursor = isTitle || isGameOver || this.phase === 'SELECT_ROPE';
+    const showDefaultCursor = isTitle || isGameOver;
 
     this.titleOverlayEl.classList.toggle('hidden', !isTitle);
     this.gameoverOverlayEl.classList.toggle('hidden', !isGameOver);
     this.hudEl.classList.toggle('hidden', isTitle);
     this.bottomBarEl.classList.toggle('hidden', isTitle || isGameOver);
     this.canvasContainer.classList.toggle('show-cursor', showDefaultCursor);
+
+    if (isTitle || isGameOver) {
+      this.ttlLeftEl.classList.add('hidden');
+      this.ttlRightEl.classList.add('hidden');
+      this.aimTtlBadgeEl.classList.add('hidden');
+    }
   }
 
   private updateHud(): void {
@@ -706,12 +486,8 @@ export class ElastorGame {
     const isLeft = this.activeLeg === 'L';
     this.turnPillEl.classList.toggle('swinging', this.phase === 'SWINGING');
 
-    if (this.phase === 'SELECT_ROPE') {
-      this.turnLabelEl.textContent = isLeft ? '◀ PICK SPOOL: LEFT' : 'PICK SPOOL: RIGHT ▶';
-    } else if (this.phase === 'SWINGING') {
+    if (this.phase === 'SWINGING') {
       this.turnLabelEl.textContent = isLeft ? '◀ RELEASE TO SHOOT' : 'RELEASE TO SHOOT ▶';
-    } else if (this.phase === 'ONE_LEG_FREE') {
-      this.turnLabelEl.textContent = isLeft ? '◀ AIM & RETRY LEFT' : 'AIM & RETRY RIGHT ▶';
     } else {
       this.turnLabelEl.textContent = isLeft ? '◀ ACTIVE: LEFT LEG' : 'ACTIVE: RIGHT LEG ▶';
     }
@@ -720,39 +496,84 @@ export class ElastorGame {
   }
 
   private updateVitalsHud(): void {
-    // Continuous Health / Hull Integrity bar (0..100%)
     const hullPct = Math.max(0, Math.min(100, (this.robot.hull / this.robot.maxHull) * 100));
     this.hullFillEl.style.width = `${hullPct.toFixed(1)}%`;
     this.hullPctEl.textContent = `${Math.round(hullPct)}%`;
     this.hullMeterEl.classList.toggle('low', hullPct < 30);
     this.hullMeterEl.classList.toggle('warn', hullPct >= 30 && hullPct < 60);
 
-    // Thruster Fuel bar (0..100%)
     const fuelPct = Math.max(0, Math.min(100, (this.robot.fuel / this.robot.maxFuel) * 100));
     this.fuelFillEl.style.width = `${fuelPct.toFixed(1)}%`;
     this.fuelPctEl.textContent = `${Math.round(fuelPct)}%`;
     this.fuelMeterEl.classList.toggle('low', fuelPct < 25);
     this.swingLeftBtn.classList.toggle('empty', fuelPct <= 0.5);
     this.swingRightBtn.classList.toggle('empty', fuelPct <= 0.5);
+  }
 
-    // Merged/spliced tether rapid-deterioration countdown badge
-    let activeMergeTimer: number | null = null;
-    let activeMergeMax = 5;
-    for (const legId of ['L', 'R'] as const) {
-      const th = this.threads[legId];
-      if (th.status === 'ATTACHED' && th.isMerged) {
-        if (activeMergeTimer === null || th.mergeTimer < activeMergeTimer) {
-          activeMergeTimer = th.mergeTimer;
-          activeMergeMax = th.mergeMaxTime;
-        }
-      }
+  /** Updates the remaining-seconds TTL labels floating right beside the robot body + live aim TTL badge */
+  private updateWorldBadges(): void {
+    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') {
+      this.ttlLeftEl.classList.add('hidden');
+      this.ttlRightEl.classList.add('hidden');
+      this.aimTtlBadgeEl.classList.add('hidden');
+      return;
     }
-    if (activeMergeTimer !== null && this.phase !== 'TITLE' && this.phase !== 'GAME_OVER') {
-      this.mergeTimerPillEl.classList.remove('hidden');
-      this.mergeTimerValEl.textContent = `${activeMergeTimer.toFixed(1)}s`;
-      this.mergeTimerPillEl.classList.toggle('urgent', activeMergeTimer / Math.max(0.1, activeMergeMax) < 0.45);
+
+    const updateRopeBadge = (leg: LegId, el: HTMLElement) => {
+      const th = this.threads[leg];
+      if (th.status !== 'ATTACHED') {
+        el.classList.add('hidden');
+        return;
+      }
+
+      const sock = getSocketWorldPos(this.robot, leg);
+      const dx = th.anchor.x - sock.x;
+      const dy = th.anchor.y - sock.y;
+      const d = Math.hypot(dx, dy) || 1;
+      // Place badge neatly near robot shoulder, slightly along the rope direction so left & right never collide
+      const sideSign = leg === 'L' ? -1 : 1;
+      const badgeWorld = {
+        x: sock.x + sideSign * 0.55 + (dx / d) * 0.45,
+        y: sock.y + 0.35 + (dy / d) * 0.45,
+      };
+      const screen = this.renderer.worldToScreen(badgeWorld);
+
+      el.classList.remove('hidden');
+      el.style.left = `${screen.x.toFixed(1)}px`;
+      el.style.top = `${screen.y.toFixed(1)}px`;
+      el.textContent = `${th.isAbrading ? '⚡' : ''}${th.ttl.toFixed(1)}s`;
+
+      const isActive = this.activeLeg === leg;
+      const isDanger = th.ttl < 2.2;
+      const isWarn = !isDanger && th.ttl < 5.0;
+      el.classList.toggle('active-leg', isActive && !isDanger && !isWarn);
+      el.classList.toggle('warn', isWarn);
+      el.classList.toggle('danger', isDanger);
+      el.classList.toggle('abrading', th.isAbrading);
+    };
+
+    updateRopeBadge('L', this.ttlLeftEl);
+    updateRopeBadge('R', this.ttlRightEl);
+
+    // Live predicted TTL badge near the crosshair while aiming
+    if (this.currentAim && (this.phase === 'TWO_LEGS' || this.phase === 'SWINGING')) {
+      const screen = this.renderer.worldToScreen(this.currentAim.crosshair);
+      this.aimTtlBadgeEl.classList.remove('hidden');
+      this.aimTtlBadgeEl.style.left = `${screen.x.toFixed(1)}px`;
+      this.aimTtlBadgeEl.style.top = `${screen.y.toFixed(1)}px`;
+
+      if (this.currentAim.willSnapInstantly) {
+        this.aimTtlBadgeEl.textContent = 'CRACK!';
+        this.aimTtlBadgeEl.classList.remove('warn');
+        this.aimTtlBadgeEl.classList.add('danger');
+      } else {
+        const ttl = this.currentAim.predictedTtl;
+        this.aimTtlBadgeEl.textContent = `${ttl.toFixed(1)}s`;
+        this.aimTtlBadgeEl.classList.toggle('danger', ttl < 2.5);
+        this.aimTtlBadgeEl.classList.toggle('warn', ttl >= 2.5 && ttl < 6.0);
+      }
     } else {
-      this.mergeTimerPillEl.classList.add('hidden');
+      this.aimTtlBadgeEl.classList.add('hidden');
     }
   }
 
@@ -764,12 +585,8 @@ export class ElastorGame {
 
     this.hintBannerEl.classList.remove('hidden');
     const legName = this.activeLeg === 'L' ? 'LEFT' : 'RIGHT';
-    if (this.phase === 'SELECT_ROPE') {
-      this.hintTextEl.textContent = `Pick one of the tether spools below to set your ${legName} leg reach!`;
-    } else if (this.phase === 'SWINGING') {
-      this.hintTextEl.textContent = `Swinging! Aim inside the pink ring and release to fire ${legName} tether!`;
-    } else if (this.phase === 'ONE_LEG_FREE') {
-      this.hintTextEl.textContent = `Missed rock! Aim inside the pink ring and release to stick ${legName} leg!`;
+    if (this.phase === 'SWINGING') {
+      this.hintTextEl.textContent = `Swinging! Release to shoot ${legName} rope — closer rocks last much longer!`;
     } else {
       this.hintTextEl.textContent = `Hold cavern to drop pink ${legName} leg & swing — release to shoot!`;
     }
@@ -783,7 +600,7 @@ export class ElastorGame {
     } else if (variant === 'fuel') {
       this.toastEl.classList.add('toast-fuel');
     }
-    this.toastTimer = 1.4;
+    this.toastTimer = 1.35;
   }
 
   private getEffectivePointerScreen(clientX: number, clientY: number, isTouch: boolean): Vec2 {
@@ -812,20 +629,14 @@ export class ElastorGame {
   };
 
   private beginAimAndDrop(screenPos: Vec2): void {
-    if (this.phase === 'SELECT_ROPE') {
-      this.showToast('PICK A TETHER SPOOL FIRST!', 'danger');
-      return;
-    }
-
     this.pointerInitialized = true;
     this.pointerScreen = screenPos;
 
     if (this.phase === 'TWO_LEGS') {
       const activeThread = this.threads[this.activeLeg];
-      // Only detach activeLeg if it's currently attached (if it snapped or missed earlier, go straight to live aiming!)
+      // Only drop activeLeg if currently attached (if it snapped or cracked earlier, jump straight into live aiming!)
       if (activeThread.status === 'ATTACHED') {
         activeThread.status = 'DETACHED';
-        activeThread.isMerged = false;
         activeThread.isAbrading = false;
         activeThread.abradePoint = null;
         activeThread.stretchRatio = 0;
@@ -842,17 +653,11 @@ export class ElastorGame {
       }
 
       this.phase = 'SWINGING';
-      this.renderRopeCards();
-      this.updateHud();
-      this.updateHint();
-    } else if (this.phase === 'ONE_LEG_FREE') {
-      this.phase = 'SWINGING';
       this.updateHud();
       this.updateHint();
     }
   }
 
-  // --- Desktop Mouse Handlers (independent LMB + RMB for seamless chording!) ---
   private onMouseDown = (e: MouseEvent): void => {
     if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') return;
     this.sound.unlock();
@@ -894,7 +699,6 @@ export class ElastorGame {
     }
   };
 
-  // --- Mobile Touch Handlers (single-finger aim/swing + two-finger pinch/swipe zoom) ---
   private onTouchPointerDown = (e: PointerEvent): void => {
     if (e.pointerType !== 'touch') return;
     if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') return;
@@ -904,7 +708,6 @@ export class ElastorGame {
     this.isPointerTouch = true;
     this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Entering two-finger zoom gesture!
     if (this.activeTouches.size >= 2) {
       this.activeTouchId = null;
       const pts = Array.from(this.activeTouches.values());
@@ -925,7 +728,6 @@ export class ElastorGame {
     e.preventDefault();
     this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Two-finger pinch OR two-finger vertical swipe zoom!
     if (this.activeTouches.size >= 2) {
       const pts = Array.from(this.activeTouches.values());
       const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
@@ -935,7 +737,6 @@ export class ElastorGame {
         const pinchDelta = dist - this.lastTwoFingerDist;
         const swipeDeltaY = avgY - this.lastTwoFingerAvgY;
 
-        // Support both pinch-to-zoom and parallel two-finger vertical swipe!
         if (Math.abs(pinchDelta) > Math.abs(swipeDeltaY) * 0.75) {
           this.setTargetZoom(this.targetZoom - pinchDelta * 0.0045);
         } else {
@@ -988,9 +789,6 @@ export class ElastorGame {
   };
 
   private fireActiveThread(): void {
-    const chosenSpool = this.getSelectedRopeOption();
-    const maxLen = chosenSpool?.length ?? PHYSICS.MAX_THREAD_LENGTH;
-    const usedSlot = this.selectedRopeIndex ?? 0;
     const chunks = this.world.getAllActiveChunks();
     const worldCrosshair = this.renderer.screenToWorld(this.pointerScreen.x, this.pointerScreen.y);
     const aim = computeAimPreview(
@@ -998,60 +796,20 @@ export class ElastorGame {
       this.activeLeg,
       worldCrosshair,
       chunks,
-      maxLen,
-      this.threads,
-      this.hangingRopes
+      this.difficulty.ttlMult
     );
     this.currentAim = aim;
 
     const thread = this.threads[this.activeLeg];
-
-    // Beyond the circle -> launch detached flying rope arrow across ANY distance!
-    if (aim.hitKind === 'arrow_rock' || aim.hitKind === 'arrow_miss') {
-      const dx = aim.hitPoint.x - aim.origin.x;
-      const dy = aim.hitPoint.y - aim.origin.y;
-      const d = Math.hypot(dx, dy) || 1;
-      const dir = { x: dx / d, y: dy / d };
-      const spool = chosenSpool ?? buildRopeOption(0, maxLen);
-
-      this.flyingArrows.push({
-        id: this.nextArrowId++,
-        origin: { ...aim.origin },
-        pos: { ...aim.origin },
-        dir,
-        speed: ARROW_FLIGHT_SPEED,
-        spoolLength: spool.length,
-        thicknessScale: spool.thicknessScale,
-        traveled: 0,
-        maxDist: ARROW_MAX_FLIGHT_DIST,
-        hitPoint: aim.hitKind === 'arrow_rock' ? { ...aim.hitPoint } : null,
-        hitNormal: { ...aim.hitNormal },
-        hitDist: aim.distance,
-      });
-
-      thread.status = 'DETACHED';
-      thread.stretchRatio = 0;
-      thread.isMerged = false;
-      this.sound.playShoot();
-
-      // Immediately consume spool & slide a fresh spool into the belt!
-      // Keep activeLeg on this detached leg so the player can pick a spool and catch the hanging rope!
-      this.consumeAndRefillSpool(usedSlot);
-      return;
-    }
-
-    // Inside the circle -> direct fast tether shot (rock, hanging rope catch, or splice onto other rope)
     thread.status = 'SHOOTING';
     thread.shootProgress = 0;
     thread.tipPos = { ...aim.origin };
-    thread.shootHitKind = aim.hitKind;
-    thread.targetHangingRopeId = aim.hangingRopeId;
     thread.anchor = { ...aim.hitPoint };
     thread.anchorNormal = { ...aim.hitNormal };
-    thread.integrity = 1;
+    thread.willSnapInstantly = aim.willSnapInstantly;
+    thread.pendingTtl = aim.predictedTtl;
     thread.isAbrading = false;
     thread.abradePoint = null;
-    thread.isMerged = false;
 
     this.sound.playShoot();
     this.phase = 'SHOOTING';
@@ -1061,11 +819,7 @@ export class ElastorGame {
   private updateShootingAnimation(dt: number): void {
     const thread = this.threads[this.activeLeg];
     const otherLeg: LegId = this.activeLeg === 'L' ? 'R' : 'L';
-    const otherThread = this.threads[otherLeg];
     const origin = getSocketWorldPos(this.robot, this.activeLeg);
-    const chosenSpool = this.getSelectedRopeOption();
-    const maxLen = chosenSpool?.length ?? PHYSICS.MAX_THREAD_LENGTH;
-    const usedSlot = this.selectedRopeIndex ?? 0;
 
     if (thread.status === 'SHOOTING') {
       thread.shootProgress += dt / PHYSICS.SHOOT_DURATION;
@@ -1074,133 +828,63 @@ export class ElastorGame {
       thread.tipPos.y = origin.y + (thread.anchor.y - origin.y) * t;
 
       if (t >= 1) {
-        const spool = chosenSpool ?? buildRopeOption(0, maxLen);
+        const attachDist = Math.hypot(thread.anchor.x - origin.x, thread.anchor.y - origin.y);
+        const liveTtl = thread.willSnapInstantly
+          ? 0
+          : computeRopeTTL(attachDist, this.difficulty.ttlMult);
 
-        if (thread.shootHitKind === 'rock') {
-          const attachDist = Math.hypot(thread.anchor.x - origin.x, thread.anchor.y - origin.y);
-          if (attachDist <= maxLen * 1.18) {
-            thread.status = 'ATTACHED';
-            thread.restLength = Math.max(PHYSICS.MIN_REST_LENGTH, attachDist);
-            thread.targetRestLength = Math.max(
-              PHYSICS.MIN_REST_LENGTH,
-              attachDist * spool.retractFactor
-            );
-            thread.springK = spool.springK;
-            thread.springDamping = spool.springDamping;
-            thread.retractSpeed = spool.retractSpeed;
-            thread.thicknessScale = spool.thicknessScale;
-            thread.integrity = 1;
-            thread.isMerged = false;
-
-            this.renderer.spawnBurst(
-              thread.anchor,
-              thread.anchorNormal,
-              COLORS.ACTIVE_LEG_BRIGHT,
-              15,
-              2.2,
-              6.6
-            );
-            this.sound.playAttach(attachDist / Math.max(1, maxLen));
-
-            this.activeLeg = otherLeg;
-            this.stepsCompleted++;
-            this.consumeAndRefillSpool(usedSlot);
-            return;
-          }
-        } else if (thread.shootHitKind === 'hanging_rope') {
-          // Catch & fuse with the dangling hanging rope at the exact contact point -> creates a temporary MERGED rope!
-          const hIdx = this.hangingRopes.findIndex((r) => r.id === thread.targetHangingRopeId);
-          if (hIdx !== -1) {
-            const hRope = this.hangingRopes[hIdx];
-            this.hangingRopes.splice(hIdx, 1);
-
-            const contactPoint = { ...thread.anchor };
-            const dUpper = Math.hypot(
-              hRope.anchor.x - contactPoint.x,
-              hRope.anchor.y - contactPoint.y
-            );
-            const dLower = Math.hypot(contactPoint.x - origin.x, contactPoint.y - origin.y);
-            const directDist = Math.hypot(hRope.anchor.x - origin.x, hRope.anchor.y - origin.y);
-            const mergedRest = Math.max(
-              PHYSICS.MIN_REST_LENGTH,
-              Math.min(dUpper + dLower, directDist * 1.08)
-            );
-            const hoistPull = dLower * (1 - spool.retractFactor);
-
-            thread.status = 'ATTACHED';
-            thread.anchor = { ...hRope.anchor };
-            thread.anchorNormal = { ...hRope.anchorNormal };
-            thread.restLength = mergedRest;
-            thread.targetRestLength = Math.max(PHYSICS.MIN_REST_LENGTH, mergedRest - hoistPull);
-            thread.springK = spool.springK;
-            thread.springDamping = spool.springDamping;
-            thread.retractSpeed = spool.retractSpeed;
-            thread.thicknessScale = Math.max(spool.thicknessScale, hRope.thicknessScale);
-            thread.integrity = 1;
-            thread.isMerged = true;
-            thread.mergeMaxTime = this.difficulty.mergedRopeLife;
-            thread.mergeTimer = this.difficulty.mergedRopeLife;
-
-            this.renderer.spawnBurst(contactPoint, { x: 0, y: 1 }, COLORS.MERGED_ROPE, 20, 2.5, 7.6);
-            this.sound.playSplice();
-            this.showToast(`MERGED ROPE — ${this.difficulty.mergedRopeLife.toFixed(1)}s!`, 'gold');
-
-            this.activeLeg = otherLeg;
-            this.stepsCompleted++;
-            this.consumeAndRefillSpool(usedSlot);
-            return;
-          }
-        } else if (thread.shootHitKind === 'rope' && otherThread.status === 'ATTACHED') {
-          const splicePoint = { ...thread.anchor };
-          const lowerDist = Math.hypot(splicePoint.x - origin.x, splicePoint.y - origin.y);
-          const upperDist = Math.hypot(
-            otherThread.anchor.x - splicePoint.x,
-            otherThread.anchor.y - splicePoint.y
-          );
-          const mergedLen = Math.max(
-            PHYSICS.MIN_REST_LENGTH,
-            Math.hypot(otherThread.anchor.x - origin.x, otherThread.anchor.y - origin.y)
-          );
-          const hoistPull = lowerDist * (1 - spool.retractFactor);
-
+        if (liveTtl > 0) {
+          const mat = computeRopeMaterial(attachDist);
           thread.status = 'ATTACHED';
-          thread.anchor = { ...otherThread.anchor };
-          thread.anchorNormal = { ...otherThread.anchorNormal };
-          thread.restLength = Math.max(PHYSICS.MIN_REST_LENGTH, Math.min(mergedLen, upperDist + lowerDist));
-          thread.targetRestLength = Math.max(PHYSICS.MIN_REST_LENGTH, thread.restLength - hoistPull);
-          thread.springK = spool.springK;
-          thread.springDamping = spool.springDamping;
-          thread.retractSpeed = spool.retractSpeed;
-          thread.thicknessScale = spool.thicknessScale;
-          thread.integrity = 1;
-          thread.isMerged = true;
-          thread.mergeMaxTime = this.difficulty.mergedRopeLife;
-          thread.mergeTimer = this.difficulty.mergedRopeLife;
+          thread.restLength = Math.max(PHYSICS.MIN_REST_LENGTH, attachDist);
+          thread.targetRestLength = Math.max(
+            PHYSICS.MIN_REST_LENGTH,
+            attachDist * mat.retractFactor
+          );
+          thread.springK = mat.springK;
+          thread.springDamping = mat.springDamping;
+          thread.retractSpeed = mat.retractSpeed;
+          thread.thicknessScale = mat.thicknessScale;
+          thread.ttl = liveTtl;
+          thread.maxTtl = liveTtl;
 
-          this.renderer.spawnBurst(splicePoint, { x: 0, y: 1 }, COLORS.MERGED_ROPE, 18, 2.4, 7.2);
-          this.sound.playSplice();
-          this.showToast(`MERGED TETHER — ${this.difficulty.mergedRopeLife.toFixed(1)}s!`, 'gold');
+          this.renderer.spawnBurst(
+            thread.anchor,
+            thread.anchorNormal,
+            liveTtl < 3.0 ? COLORS.WARN_ROPE : COLORS.ACTIVE_LEG_BRIGHT,
+            15,
+            2.2,
+            6.6
+          );
+          this.sound.playAttach(attachDist / PHYSICS.ROPE_HARD_SNAP_DIST);
 
+          // Alternate active leg cleanly (if other leg is still attached, or ready to shoot it!)
           this.activeLeg = otherLeg;
           this.stepsCompleted++;
-          this.consumeAndRefillSpool(usedSlot);
+          this.phase = 'TWO_LEGS';
+          this.updateHud();
+          this.updateHint();
           return;
         }
 
-        // Missed / target moved out of reach -> rope breaks & belt refills
+        // Too long or open space -> cracks instantly! Keep activeLeg ready to shoot again!
         this.renderer.spawnBurst(
           thread.anchor,
           thread.anchorNormal,
           COLORS.DANGER_ROPE,
-          12,
-          2.0,
-          5.8
+          16,
+          2.2,
+          6.8
         );
         thread.status = 'DETACHED';
         thread.stretchRatio = 0;
         this.sound.playRopeSnap();
-        this.showToast('TETHER BROKE!', 'danger');
-        this.consumeAndRefillSpool(usedSlot);
+        this.renderer.addShake(0.14);
+        this.showToast('TOO FAR — ROPE CRACKED!', 'danger');
+
+        this.phase = 'TWO_LEGS';
+        this.updateHud();
+        this.updateHint();
       }
     }
   }
@@ -1285,53 +969,30 @@ export class ElastorGame {
     }
 
     if (this.phase !== 'GAME_OVER') {
-      // Advance detached flying rope arrows & dangling hanging ropes
-      const arrowEvents = stepArrowsAndHangingRopes(
-        this.flyingArrows,
-        this.hangingRopes,
-        dt,
-        () => this.nextHangingRopeId++,
-        this.robot.pos.y - 26
-      );
-      for (const s of arrowEvents.stuck) {
-        this.renderer.spawnBurst(
-          s.rope.anchor,
-          s.rope.anchorNormal,
-          COLORS.SUPPORT_LEG,
-          14,
-          2.0,
-          6.0
-        );
-        this.sound.playAttach(0.5);
-      }
-      for (const m of arrowEvents.missed) {
-        this.renderer.spawnBurst(m.pos, { x: 0, y: -1 }, COLORS.DANGER_ROPE, 10, 1.8, 5.0);
-        this.sound.playRopeSnap();
-      }
-
       const { collisions, snaps } = stepPhysics(
         this.robot,
         this.threads,
         chunks,
         dt,
         this.currentSwingInput,
-        this.difficulty.fuelBurnRate
+        this.difficulty.fuelBurnRate,
+        this.phase !== 'TITLE'
       );
 
-      // Handle rope snaps from obstacle abrasion or merged-rope expiration
+      // Handle ropes snapping when TTL runs out (normal or accelerated by rock abrasion!)
       for (const snap of snaps) {
         this.sound.playRopeSnap();
         this.renderer.addShake(0.24);
         this.renderer.spawnBurst(
           snap.point,
           { x: 0, y: 1 },
-          snap.reason === 'decay' ? COLORS.MERGED_ROPE : COLORS.DANGER_ROPE,
+          snap.reason === 'abrade' ? COLORS.WARN_ROPE : COLORS.DANGER_ROPE,
           20,
           2.5,
           8.0
         );
         this.showToast(
-          snap.reason === 'decay' ? 'MERGED TETHER DISSOLVED!' : 'TETHER FRAYED & SNAPPED!',
+          snap.reason === 'abrade' ? 'ROPE FRAYED & CRACKED!' : 'ROPE CRACKED!',
           'danger'
         );
 
@@ -1342,7 +1003,6 @@ export class ElastorGame {
           this.threads[this.activeLeg].status === 'ATTACHED'
         ) {
           this.activeLeg = snap.legId;
-          this.renderRopeCards();
           this.updateHud();
           this.updateHint();
         }
@@ -1462,11 +1122,7 @@ export class ElastorGame {
       }
     }
 
-    const selectedLen = this.getSelectedRopeLength();
-    if (
-      selectedLen !== null &&
-      (this.phase === 'TWO_LEGS' || this.phase === 'SWINGING' || this.phase === 'ONE_LEG_FREE')
-    ) {
+    if (this.phase === 'TWO_LEGS' || this.phase === 'SWINGING') {
       let worldCrosshair: Vec2;
       if (this.pointerInitialized) {
         worldCrosshair = this.renderer.screenToWorld(this.pointerScreen.x, this.pointerScreen.y);
@@ -1481,22 +1137,12 @@ export class ElastorGame {
         this.activeLeg,
         worldCrosshair,
         this.world.getAllActiveChunks(),
-        selectedLen,
-        this.threads,
-        this.hangingRopes
+        this.difficulty.ttlMult
       );
     } else {
       this.currentAim = null;
     }
 
-    const previewRadius =
-      this.phase === 'SELECT_ROPE' &&
-      this.hoveredRopeIndex !== null &&
-      this.ropeHand[this.hoveredRopeIndex]
-        ? this.ropeHand[this.hoveredRopeIndex].length
-        : null;
-
-    // Smoothly interpolate zoom level
     this.currentZoom += (this.targetZoom - this.currentZoom) * (1 - Math.exp(-9 * rawDt));
 
     const spineAheadX = this.world.sampleSpine(this.robot.pos.y + 5.5 * this.currentZoom).x;
@@ -1504,18 +1150,17 @@ export class ElastorGame {
     this.renderer.render(
       this.robot,
       this.threads,
-      this.flyingArrows,
-      this.hangingRopes,
       this.activeLeg,
       this.phase,
       this.currentAim,
-      previewRadius,
       this.currentSwingInput,
       spineAheadX,
       this.currentZoom,
       rawDt,
       this.elapsedTime
     );
+
+    this.updateWorldBadges();
   };
 
   public destroy(): void {

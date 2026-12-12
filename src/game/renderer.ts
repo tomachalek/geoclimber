@@ -1,11 +1,9 @@
 import * as THREE from 'three';
 import { BIOMES, COLORS, PHYSICS } from './constants';
-import { getHangingRopeTail, getSocketWorldPos } from './physics';
+import { getSocketWorldPos } from './physics';
 import type {
   AimPreview,
-  FlyingRopeArrow,
   FuelBottle,
-  HangingRope,
   LegId,
   PlayPhase,
   RobotState,
@@ -39,7 +37,7 @@ class ElasticThreadMesh {
   private readonly positions: Float32Array;
   private readonly activeColor = new THREE.Color(COLORS.ACTIVE_LEG);
   private readonly supportColor = new THREE.Color(COLORS.SUPPORT_LEG);
-  private readonly mergedColor = new THREE.Color(COLORS.MERGED_ROPE);
+  private readonly warnColor = new THREE.Color(COLORS.WARN_ROPE);
   private readonly dangerColor = new THREE.Color(COLORS.DANGER_ROPE);
   private readonly workColor = new THREE.Color();
 
@@ -119,13 +117,13 @@ class ElasticThreadMesh {
       this.anchorPad.scale.setScalar(pulse);
     }
 
-    // Sag when slack, thin & bright when stretched; fraying/merged ropes visibly thin & warn!
+    // Rope thins down as remaining TTL runs low (or while abrading on rock!)
     const thick = thread.thicknessScale || 1.0;
-    const mergeRatio = thread.isMerged
-      ? Math.max(0, thread.mergeTimer / Math.max(0.1, thread.mergeMaxTime))
-      : 1;
-    const integrity = Math.max(0, Math.min(1, thread.integrity));
-    const healthScale = 0.28 + 0.72 * Math.min(integrity, mergeRatio);
+    const ttlNorm =
+      thread.status === 'ATTACHED'
+        ? Math.max(0, Math.min(1, thread.ttl / Math.max(1.0, Math.min(thread.maxTtl, 7.5))))
+        : 1;
+    const healthScale = 0.28 + 0.72 * ttlNorm;
 
     let sag = 0;
     let radius = (isActive ? 0.068 : 0.054) * thick * healthScale;
@@ -137,44 +135,36 @@ class ElasticThreadMesh {
         sag = Math.min(1.1, slack * 0.42);
       } else {
         const stretchOver = Math.max(0, thread.stretchRatio - 1);
-        radius = Math.max(0.016, (isActive ? 0.068 : 0.054) * thick * healthScale - stretchOver * 0.032);
+        radius = Math.max(0.016, (isActive ? 0.068 : 0.054) * thick * healthScale - stretchOver * 0.03);
         glow = Math.min(2.2, (isActive ? 1.2 : 0.75) + stretchOver * 2.2);
       }
-    } else if (thread.status === 'MISS_RETRACT') {
-      radius = 0.034 * thick;
-      glow = 0.45;
-      sag = 0.25 * Math.sin(time * 36);
     } else {
       // SHOOTING zip
-      radius = 0.072 * thick;
+      radius = 0.07 * thick;
       glow = 1.65;
     }
 
-    // Determine color: merged rope glows golden-amber -> flashing crimson; fraying rope warns crimson!
-    if (thread.isMerged) {
-      this.workColor.copy(this.mergedColor);
-      if (mergeRatio < 0.45) {
-        const urgency = 1 - mergeRatio / 0.45;
-        const flash = 0.5 + 0.5 * Math.sin(time * (14 + urgency * 22));
-        this.workColor.lerp(this.dangerColor, Math.min(1, urgency * 0.8 + flash * 0.45));
-        glow = 1.2 + flash * 1.1;
-      } else {
-        glow = 1.2 + Math.sin(time * 10) * 0.25;
-      }
-    } else {
-      this.workColor.copy(isActive ? this.activeColor : this.supportColor);
-      if (integrity < 0.65) {
-        const wear = 1 - integrity / 0.65;
-        const flicker = thread.isAbrading ? 0.5 + 0.5 * Math.sin(time * 28) : 0.25;
-        this.workColor.lerp(this.dangerColor, Math.min(1, wear * 0.75 + flicker * 0.35));
-        glow = 1.1 + flicker * 0.85;
+    // Color shifts smoothly: pink (active) / cyan (support) -> amber (< 4.5s or abrading) -> flashing crimson (< 2.2s)
+    this.workColor.copy(isActive ? this.activeColor : this.supportColor);
+    if (thread.status === 'ATTACHED') {
+      if (thread.ttl < 2.2) {
+        const flash = 0.5 + 0.5 * Math.sin(time * 26);
+        this.workColor.lerp(this.dangerColor, 0.72 + flash * 0.28);
+        glow = 1.3 + flash * 1.0;
+      } else if (thread.ttl < 4.8 || thread.isAbrading) {
+        const flicker = thread.isAbrading ? 0.5 + 0.5 * Math.sin(time * 28) : 0.35;
+        this.workColor.lerp(
+          thread.isAbrading ? this.dangerColor : this.warnColor,
+          0.55 + flicker * 0.35
+        );
+        glow = 1.1 + flicker * 0.75;
       }
     }
 
     this.tubeMat.emissiveIntensity = glow;
     this.tubeMat.emissive.copy(this.workColor);
     this.anchorPadMat.emissive.copy(this.workColor);
-    this.anchorPadMat.emissiveIntensity = isActive || thread.isMerged ? 1.55 : 0.9;
+    this.anchorPadMat.emissiveIntensity = isActive || thread.ttl < 4.5 ? 1.55 : 0.9;
 
     // Build curved spine points & extrude 3D tube rings
     const ringVerts = this.radialSegments;
@@ -244,8 +234,6 @@ export class GameRenderer {
 
   private readonly chunkMeshes = new Map<number, THREE.Group>();
   private readonly bottleMeshes = new Map<number, THREE.Group>();
-  private readonly arrowMeshes = new Map<number, THREE.Group>();
-  private readonly hangingRopeMeshes = new Map<number, THREE.Group>();
   private readonly backWallGroup = new THREE.Group();
 
   // Cute robot parts
@@ -280,9 +268,6 @@ export class GameRenderer {
   private readonly aimLine: THREE.Line;
   private readonly aimLineMat: THREE.LineDashedMaterial;
   private readonly aimLineGeo: THREE.BufferGeometry;
-  private readonly hangPreviewLine: THREE.Line;
-  private readonly hangPreviewGeo: THREE.BufferGeometry;
-  private readonly hangPreviewEndDot: THREE.Mesh;
   private readonly snapMarker: THREE.Group;
   private readonly snapMarkerMat: THREE.MeshBasicMaterial;
   private readonly crosshairGroup = new THREE.Group();
@@ -376,16 +361,13 @@ export class GameRenderer {
     this.scene.add(this.threadMeshes.L.group);
     this.scene.add(this.threadMeshes.R.group);
 
-    // Aiming visuals (range ring, dotted ray, ghost hang preview, snap marker, crosshair)
+    // Aiming visuals (subtle hard-snap limit ring, dotted ray, snap marker, crosshair)
     const aim = this.buildAimVisuals();
     this.rangeRing = aim.rangeRing;
     this.rangeRingMat = aim.rangeRingMat;
     this.aimLine = aim.aimLine;
     this.aimLineMat = aim.aimLineMat;
     this.aimLineGeo = aim.aimLineGeo;
-    this.hangPreviewLine = aim.hangPreviewLine;
-    this.hangPreviewGeo = aim.hangPreviewGeo;
-    this.hangPreviewEndDot = aim.hangPreviewEndDot;
     this.snapMarker = aim.snapMarker;
     this.snapMarkerMat = aim.snapMarkerMat;
     this.crosshairMat = aim.crosshairMat;
@@ -468,6 +450,16 @@ export class GameRenderer {
     return { x: this.hitVec.x, y: this.hitVec.y };
   }
 
+  public worldToScreen(worldPos: Vec2): Vec2 {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.hitVec.set(worldPos.x, worldPos.y, 0.25);
+    this.hitVec.project(this.camera);
+    return {
+      x: rect.left + (this.hitVec.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-this.hitVec.y * 0.5 + 0.5) * rect.height,
+    };
+  }
+
   public addShake(amount: number): void {
     this.shakeIntensity = Math.min(0.65, this.shakeIntensity + amount);
   }
@@ -510,18 +502,6 @@ export class GameRenderer {
       this.scene.remove(bGroup);
     }
     this.bottleMeshes.clear();
-
-    for (const [, aGroup] of this.arrowMeshes) {
-      this.disposeGroup(aGroup);
-      this.scene.remove(aGroup);
-    }
-    this.arrowMeshes.clear();
-
-    for (const [, hGroup] of this.hangingRopeMeshes) {
-      this.disposeGroup(hGroup);
-      this.scene.remove(hGroup);
-    }
-    this.hangingRopeMeshes.clear();
   }
 
   public syncChunks(chunks: RockChunk[]): void {
@@ -624,12 +604,9 @@ export class GameRenderer {
   public render(
     robot: RobotState,
     threads: Record<LegId, ThreadState>,
-    arrows: FlyingRopeArrow[],
-    hangingRopes: HangingRope[],
     activeLeg: LegId,
     phase: PlayPhase,
     aim: AimPreview | null,
-    previewRadius: number | null,
     swingInput: number,
     spineAheadX: number,
     zoomLevel: number,
@@ -703,16 +680,13 @@ export class GameRenderer {
       for (const legId of ['L', 'R'] as const) {
         const th = threads[legId];
         if (th.status === 'ATTACHED' && th.isAbrading && th.abradePoint) {
-          this.spawnBurst(th.abradePoint, { x: 0, y: 1 }, COLORS.MERGED_ROPE, 2, 1.5, 4.2);
+          this.spawnBurst(th.abradePoint, { x: 0, y: 1 }, COLORS.WARN_ROPE, 2, 1.5, 4.2);
           this.abradeSparkCooldown = 0.075;
         }
       }
     }
 
-    // 5. Sync & animate flying rope arrows and dangling hanging ropes
-    this.syncArrowsAndHangingRopes(arrows, hangingRopes, time);
-
-    // 6. Animate collectible fuel canisters
+    // 5. Animate collectible fuel canisters
     for (const [, bGroup] of this.bottleMeshes) {
       const baseY = bGroup.userData.baseY as number;
       const bPhase = bGroup.userData.phase as number;
@@ -720,9 +694,8 @@ export class GameRenderer {
       bGroup.rotation.y = time * 1.5 + bPhase;
     }
 
-    // 7. Update crosshair, dynamic range circle, hang-drop preview, and snap marker
-    const activeSocket = activeLeg === 'L' ? sockL : sockR;
-    this.updateAimVisuals(phase, aim, activeSocket, previewRadius, time);
+    // 6. Update crosshair, snap limit ring, and predicted-TTL aim sightline
+    this.updateAimVisuals(phase, aim, time);
 
     // 6. Update particles & ambient floating dust
     this.updateParticles(dt);
@@ -1168,143 +1141,12 @@ export class GameRenderer {
     geo.computeVertexNormals();
   }
 
-  private syncArrowsAndHangingRopes(
-    arrows: FlyingRopeArrow[],
-    hangingRopes: HangingRope[],
-    time: number
-  ): void {
-    // 1. Flying detached rope arrows
-    const activeArrowIds = new Set(arrows.map((a) => a.id));
-    for (const [id, g] of this.arrowMeshes) {
-      if (!activeArrowIds.has(id)) {
-        this.disposeGroup(g);
-        this.scene.remove(g);
-        this.arrowMeshes.delete(id);
-      }
-    }
-
-    for (const a of arrows) {
-      let g = this.arrowMeshes.get(a.id);
-      if (!g) {
-        g = new THREE.Group();
-        const tipMat = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: COLORS.ACTIVE_LEG_BRIGHT,
-          emissiveIntensity: 1.8,
-          roughness: 0.15,
-        });
-        // Glowing harpoon dart head pointing along +Y in local space
-        const head = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.44, 6), tipMat);
-        head.position.y = -0.1;
-        g.add(head);
-
-        // Trailing coiled rope tail behind the dart
-        const tailMat = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: COLORS.SUPPORT_LEG,
-          emissiveIntensity: 1.25,
-          roughness: 0.25,
-        });
-        const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.032, 1.0, 6), tailMat);
-        tail.name = 'tail';
-        g.add(tail);
-
-        this.arrowMeshes.set(a.id, g);
-        this.scene.add(g);
-      }
-
-      g.position.set(a.pos.x, a.pos.y, 0.12);
-      g.rotation.z = Math.atan2(a.dir.y, a.dir.x) - Math.PI / 2;
-
-      const tailLen = Math.max(0.4, Math.min(a.traveled, Math.min(a.spoolLength, 2.8)));
-      const tailMesh = g.getObjectByName('tail') as THREE.Mesh;
-      tailMesh.scale.set(a.thicknessScale, tailLen, a.thicknessScale);
-      tailMesh.position.y = -0.25 - tailLen * 0.5;
-    }
-
-    // 2. Dangling hanging ropes stuck to distant rock surfaces
-    const activeHangingIds = new Set(hangingRopes.map((r) => r.id));
-    for (const [id, g] of this.hangingRopeMeshes) {
-      if (!activeHangingIds.has(id)) {
-        this.disposeGroup(g);
-        this.scene.remove(g);
-        this.hangingRopeMeshes.delete(id);
-      }
-    }
-
-    for (const r of hangingRopes) {
-      let g = this.hangingRopeMeshes.get(r.id);
-      if (!g) {
-        g = new THREE.Group();
-
-        // Anchor pad glued to rock
-        const padMat = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: COLORS.SUPPORT_LEG,
-          emissiveIntensity: 1.3,
-          roughness: 0.2,
-        });
-        const padGeo = new THREE.CylinderGeometry(0.22, 0.15, 0.13, 7);
-        padGeo.rotateZ(Math.PI / 2);
-        const pad = new THREE.Mesh(padGeo, padMat);
-        pad.name = 'pad';
-        g.add(pad);
-
-        // Dangling rope body (unit cylinder scaled dynamically)
-        const cordMat = new THREE.MeshStandardMaterial({
-          color: 0xe0f2fe,
-          emissive: COLORS.SUPPORT_LEG,
-          emissiveIntensity: 0.95,
-          roughness: 0.22,
-        });
-        const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.056, 1.0, 7), cordMat);
-        cord.name = 'cord';
-        g.add(cord);
-
-        // Glowing bob/knot at bottom tip so hanging ropes stand out cleanly
-        const bobMat = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          emissive: COLORS.MERGED_ROPE,
-          emissiveIntensity: 1.35,
-          roughness: 0.18,
-        });
-        const bob = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), bobMat);
-        bob.name = 'bob';
-        g.add(bob);
-
-        this.hangingRopeMeshes.set(r.id, g);
-        this.scene.add(g);
-      }
-
-      const tail = getHangingRopeTail(r);
-      const dx = tail.x - r.anchor.x;
-      const dy = tail.y - r.anchor.y;
-      const len = Math.max(0.1, Math.hypot(dx, dy));
-
-      const pad = g.getObjectByName('pad') as THREE.Mesh;
-      pad.position.set(r.anchor.x, r.anchor.y, 0.08);
-      pad.rotation.z = Math.atan2(r.anchorNormal.y, r.anchorNormal.x);
-
-      const cord = g.getObjectByName('cord') as THREE.Mesh;
-      cord.position.set((r.anchor.x + tail.x) * 0.5, (r.anchor.y + tail.y) * 0.5, 0.08);
-      cord.rotation.z = Math.atan2(dy, dx) - Math.PI / 2;
-      cord.scale.set(r.thicknessScale, len, r.thicknessScale);
-
-      const bob = g.getObjectByName('bob') as THREE.Mesh;
-      bob.position.set(tail.x, tail.y, 0.1);
-      bob.scale.setScalar(1 + Math.sin(time * 5.5 + r.id) * 0.14);
-    }
-  }
-
   private buildAimVisuals(): {
     rangeRing: THREE.LineLoop;
     rangeRingMat: THREE.LineDashedMaterial;
     aimLine: THREE.Line;
     aimLineMat: THREE.LineDashedMaterial;
     aimLineGeo: THREE.BufferGeometry;
-    hangPreviewLine: THREE.Line;
-    hangPreviewGeo: THREE.BufferGeometry;
-    hangPreviewEndDot: THREE.Mesh;
     snapMarker: THREE.Group;
     snapMarkerMat: THREE.MeshBasicMaterial;
     crosshairMat: THREE.MeshBasicMaterial;
@@ -1343,35 +1185,6 @@ export class GameRenderer {
     const aimLine = new THREE.Line(aimLineGeo, aimLineMat);
     aimLine.computeLineDistances();
     this.aimGroup.add(aimLine);
-
-    // Ghost vertical drop-preview line showing how far down an arrow-shot rope will hang!
-    const hangPreviewGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 0, 0.25),
-      new THREE.Vector3(0, -1, 0.25),
-    ]);
-    const hangPreviewMat = new THREE.LineDashedMaterial({
-      color: COLORS.SUPPORT_LEG,
-      dashSize: 0.22,
-      gapSize: 0.18,
-      transparent: true,
-      opacity: 0.55,
-    });
-    const hangPreviewLine = new THREE.Line(hangPreviewGeo, hangPreviewMat);
-    hangPreviewLine.computeLineDistances();
-    hangPreviewLine.visible = false;
-    this.aimGroup.add(hangPreviewLine);
-
-    const hangPreviewEndDot = new THREE.Mesh(
-      new THREE.RingGeometry(0.11, 0.17, 16),
-      new THREE.MeshBasicMaterial({
-        color: COLORS.MERGED_ROPE,
-        transparent: true,
-        opacity: 0.8,
-      })
-    );
-    hangPreviewEndDot.position.z = 0.27;
-    hangPreviewEndDot.visible = false;
-    this.aimGroup.add(hangPreviewEndDot);
 
     // Snap target diamond on the exact rock impact point
     const snapMarker = new THREE.Group();
@@ -1430,9 +1243,6 @@ export class GameRenderer {
       aimLine,
       aimLineMat,
       aimLineGeo,
-      hangPreviewLine,
-      hangPreviewGeo,
-      hangPreviewEndDot,
       snapMarker,
       snapMarkerMat,
       crosshairMat,
@@ -1594,99 +1404,55 @@ export class GameRenderer {
   private updateAimVisuals(
     phase: PlayPhase,
     aim: AimPreview | null,
-    activeSocket: Vec2,
-    previewRadius: number | null,
     time: number
   ): void {
-    // In SELECT_ROPE phase, show a soft pulsing preview ring if hovering a rope spool
-    if (phase === 'SELECT_ROPE') {
-      if (previewRadius !== null && previewRadius > 0.5) {
-        this.aimGroup.visible = true;
-        this.rangeRing.visible = true;
-        this.rangeRing.position.set(activeSocket.x, activeSocket.y, 0);
-        this.rangeRing.scale.setScalar(previewRadius);
-        this.rangeRing.rotation.z = time * 0.25;
-        this.rangeRingMat.color.setHex(COLORS.ACTIVE_LEG_BRIGHT);
-        this.rangeRingMat.dashSize = 0.34 / previewRadius;
-        this.rangeRingMat.gapSize = 0.24 / previewRadius;
-        this.rangeRingMat.opacity = 0.48 + Math.sin(time * 7) * 0.12;
-        this.aimLine.visible = false;
-        this.hangPreviewLine.visible = false;
-        this.hangPreviewEndDot.visible = false;
-        this.snapMarker.visible = false;
-        this.crosshairGroup.visible = false;
-      } else {
-        this.aimGroup.visible = false;
-      }
-      return;
-    }
-
-    const showAim =
-      aim !== null &&
-      (phase === 'TWO_LEGS' || phase === 'SWINGING' || phase === 'ONE_LEG_FREE');
+    const showAim = aim !== null && (phase === 'TWO_LEGS' || phase === 'SWINGING');
 
     this.aimGroup.visible = showAim;
     if (!showAim || !aim) return;
 
     const isSwinging = phase === 'SWINGING';
-    const radius = Math.max(0.5, aim.maxLength);
+    const hardLimit = PHYSICS.ROPE_HARD_SNAP_DIST;
 
-    // Dynamic range ring drawn to exact selected rope length (direct tether reach!)
+    // Subtle outer snap-limit ring so player feels the absolute breaking boundary
     this.rangeRing.visible = true;
     this.rangeRing.position.set(aim.origin.x, aim.origin.y, 0);
-    this.rangeRing.scale.setScalar(radius);
-    this.rangeRing.rotation.z = time * (isSwinging ? 0.38 : 0.14);
-    this.rangeRingMat.color.setHex(COLORS.ACTIVE_LEG);
-    this.rangeRingMat.dashSize = 0.36 / radius;
-    this.rangeRingMat.gapSize = 0.26 / radius;
-    this.rangeRingMat.opacity = isSwinging ? 0.58 : 0.42;
+    this.rangeRing.scale.setScalar(hardLimit);
+    this.rangeRing.rotation.z = time * 0.06;
+    this.rangeRingMat.color.setHex(aim.willSnapInstantly ? COLORS.DANGER_ROPE : COLORS.ACTIVE_LEG);
+    this.rangeRingMat.dashSize = 0.45 / hardLimit;
+    this.rangeRingMat.gapSize = 0.45 / hardLimit;
+    this.rangeRingMat.opacity = aim.willSnapInstantly ? 0.36 : 0.14;
 
-    // Color coding by shot mode:
-    // - Pink: direct rock hit inside circle
-    // - Golden-amber: catch & merge with hanging rope (or other rope) inside circle
-    // - Cyan: detached rope arrow flying beyond circle to hang from distant rock!
-    // - Crimson: arrow flying off into void (no rock hit)
-    const isMerge = aim.hitKind === 'hanging_rope' || aim.hitKind === 'rope';
-    const isArrowRock = aim.hitKind === 'arrow_rock';
-    const isArrowMiss = aim.hitKind === 'arrow_miss';
-    const sightColor = isMerge
-      ? COLORS.MERGED_ROPE
-      : isArrowRock
-        ? COLORS.SUPPORT_LEG
-        : isArrowMiss
-          ? COLORS.DANGER_ROPE
+    // Color-code aim ray & reticle by predicted TTL:
+    // - Pink: generous TTL (>= 6s)
+    // - Amber: short tense TTL (2.5..6s)
+    // - Crimson: critical (< 2.5s) or instant crack!
+    const sightColor = aim.willSnapInstantly
+      ? COLORS.DANGER_ROPE
+      : aim.predictedTtl < 2.5
+        ? COLORS.DANGER_ROPE
+        : aim.predictedTtl < 6.0
+          ? COLORS.WARN_ROPE
           : COLORS.ACTIVE_LEG_BRIGHT;
 
     this.aimLine.visible = true;
-    const endPt = aim.hasValidHit ? aim.hitPoint : aim.rayEnd;
     const linePos = this.aimLineGeo.attributes.position as THREE.BufferAttribute;
     linePos.setXYZ(0, aim.origin.x, aim.origin.y, 0.24);
-    linePos.setXYZ(1, endPt.x, endPt.y, 0.24);
+    linePos.setXYZ(1, aim.hitPoint.x, aim.hitPoint.y, 0.24);
     linePos.needsUpdate = true;
     this.aimLine.computeLineDistances();
 
     this.aimLineMat.color.setHex(sightColor);
-    this.aimLineMat.opacity = aim.hasValidHit ? (isSwinging ? 0.9 : 0.68) : 0.42;
+    this.aimLineMat.opacity = aim.willSnapInstantly ? 0.48 : isSwinging ? 0.9 : 0.68;
 
-    // Ghost drop preview showing exactly how far down an arrow-shot rope will hang from the distant rock!
-    this.hangPreviewLine.visible = isArrowRock;
-    this.hangPreviewEndDot.visible = isArrowRock;
-    if (isArrowRock) {
-      const hPos = this.hangPreviewGeo.attributes.position as THREE.BufferAttribute;
-      hPos.setXYZ(0, aim.hitPoint.x, aim.hitPoint.y, 0.25);
-      hPos.setXYZ(1, aim.hitPoint.x, aim.hitPoint.y - aim.maxLength, 0.25);
-      hPos.needsUpdate = true;
-      this.hangPreviewLine.computeLineDistances();
-      this.hangPreviewEndDot.position.set(aim.hitPoint.x, aim.hitPoint.y - aim.maxLength, 0.27);
-    }
-
-    // Snap target diamond on rock / hanging rope / distant arrow landing spot
+    // Snap target diamond on rock
     this.snapMarker.visible = aim.hasValidHit;
     if (aim.hasValidHit) {
       this.snapMarker.position.set(aim.hitPoint.x, aim.hitPoint.y, 0.28);
-      const s = (isMerge ? 1.28 : isArrowRock ? 1.15 : 1.0) + Math.sin(time * 10) * 0.15;
+      const s = 1.0 + Math.sin(time * 10) * 0.15;
       this.snapMarker.scale.setScalar(s);
-      this.snapMarker.rotation.z = time * (isMerge ? 3.2 : 1.8);
+      this.snapMarker.rotation.z = time * 1.8;
       this.snapMarkerMat.color.setHex(sightColor);
     }
 
@@ -1696,7 +1462,7 @@ export class GameRenderer {
     this.crosshairGroup.rotation.z = isSwinging ? Math.sin(time * 9) * 0.18 : 0;
     this.crosshairGroup.scale.setScalar(isSwinging ? 1.15 : 1.0);
     this.crosshairMat.color.setHex(sightColor);
-    this.crosshairXGroup.visible = isArrowMiss;
+    this.crosshairXGroup.visible = aim.willSnapInstantly;
   }
 
   private updateParticles(dt: number): void {

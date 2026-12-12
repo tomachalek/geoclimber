@@ -11,31 +11,39 @@ export const PHYSICS = {
   ROBOT_RADIUS: 0.56,
   ROBOT_HALF_W: 0.52,
   ROBOT_HALF_H: 0.46,
-  // Local shoulder mount offsets on the robot box
   SOCKET_L: { x: -0.52, y: 0.16 },
   SOCKET_R: { x: 0.52, y: 0.16 },
 
-  // Elastic thread properties ("Elastor" bungee feel)
-  MAX_THREAD_LENGTH: 7.8,
+  // Non-linear rope length & lifespan (TTL) tuning
+  /** Distance below which you get full generous planning TTL */
+  ROPE_SHORT_DIST: 2.0,
+  /** Beyond this distance, the rope cracks instantly! */
+  ROPE_HARD_SNAP_DIST: 12.5,
+  /** Base max TTL at shortest distance (seconds, before difficulty multiplier) */
+  ROPE_MAX_TTL: 30.0,
+  /** Non-linear drop-off exponent (>2 makes long "cheat" shots collapse rapidly) */
+  ROPE_TTL_EXPONENT: 2.35,
+  /** Minimum viable TTL — below this, cracks immediately */
+  ROPE_MIN_VIABLE_TTL: 0.2,
+
+  // Elastic thread properties
   MIN_REST_LENGTH: 1.25,
   SPRING_K: 56.0,
   SPRING_DAMPING: 5.4,
-  /** Soft max stretch clamp so thread never explodes visually */
   MAX_STRETCH_MULT: 1.5,
-  /** Gentle upward pull-in factor when a new thread attaches */
   RETRACT_FACTOR: 0.78,
   RETRACT_SPEED: 4.0,
+
+  // Rope abrasion acceleration (extra TTL seconds lost per second while rubbing rock!)
+  ROPE_ABRADE_EXTRA_TTL_BASE: 2.4,
+  ROPE_ABRADE_EXTRA_TTL_SPEED: 0.45,
 
   // Body damping & rope-swing pumping
   LINEAR_DRAG: 0.2,
   ANGULAR_DRAG: 1.35,
-  /** Gentle self-righting torque when both legs attached or swinging calmly */
   UPRIGHT_TORQUE: 1.8,
-  /** Tangential pendulum pump thrust when player actively swings on rope */
   SWING_THRUST: 20.5,
-  /** Stronger horizontal sway thrust when fighting two taut ropes */
   SWING_TWO_ROPE_MULT: 2.35,
-  /** Soft tangential speed cap where pump thrust tapers off */
   SWING_MAX_SPEED: 14.5,
 
   // Thruster fuel system
@@ -44,23 +52,15 @@ export const PHYSICS = {
   FUEL_BOTTLE_RADIUS: 0.42,
 
   // Shooting timing
-  SHOOT_DURATION: 0.085,
-  MISS_RETRACT_DURATION: 0.16,
+  SHOOT_DURATION: 0.08,
 
   // Collisions & Continuous Hull Damage Meter (0..100%)
   ROCK_RESTITUTION: 0.34,
   ROCK_FRICTION: 0.82,
-  /** Impact speed above which hitting any rock wall deals speed-scaled hull damage */
   WALL_DAMAGE_MIN_SPEED: 2.6,
-  /** Damage points per unit of speed above threshold */
   WALL_DAMAGE_SCALE: 4.4,
-  /** Brief cooldown between damage ticks so scraping doesn't drain instantly */
   DAMAGE_COOLDOWN: 0.24,
   MAX_HULL: 100,
-
-  // Rope abrasion against rock obstacles
-  ROPE_ABRADE_BASE_RATE: 0.24,
-  ROPE_ABRADE_SPEED_RATE: 0.042,
 
   // World dimensions
   SHAFT_BASE_HALF_WIDTH: 5.6,
@@ -72,35 +72,26 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
   easy: {
     id: 'easy',
     label: 'CADET',
-    subtitle: '4 spools • 7s merge',
-    ropeChoices: 4,
-    minRopeLen: 4.2,
-    maxRopeLen: 8.4,
+    subtitle: 'Longer rope TTL • steady fuel',
+    ttlMult: 1.3,
     fuelBurnRate: 22,
     bottlesPerChunk: 2,
-    mergedRopeLife: 7.0,
   },
   normal: {
     id: 'normal',
     label: 'GEOLOGIST',
-    subtitle: '3 spools • 5s merge',
-    ropeChoices: 3,
-    minRopeLen: 3.3,
-    maxRopeLen: 8.0,
+    subtitle: 'Balanced TTL • standard fuel',
+    ttlMult: 1.0,
     fuelBurnRate: 29,
     bottlesPerChunk: 2,
-    mergedRopeLife: 5.0,
   },
   hard: {
     id: 'hard',
     label: 'ABYSSAL',
-    subtitle: '2 spools • 3.5s merge',
-    ropeChoices: 2,
-    minRopeLen: 2.7,
-    maxRopeLen: 7.5,
+    subtitle: 'Short rope TTL • scarce fuel',
+    ttlMult: 0.75,
     fuelBurnRate: 36,
     bottlesPerChunk: 1,
-    mergedRopeLife: 3.5,
   },
 };
 
@@ -110,10 +101,12 @@ export const COLORS = {
   ACTIVE_LEG_BRIGHT: 0xff85d0,
   /** Calm cyan/ice-blue for the anchored support leg */
   SUPPORT_LEG: 0x38bdf8,
-  /** Golden-amber for a spliced/merged deteriorating tether */
-  MERGED_ROPE: 0xfbbf24,
-  /** Warning crimson when a rope is fraying or almost snapped */
+  /** Amber warning when rope TTL is running low or abrading */
+  WARN_ROPE: 0xfbbf24,
+  /** Critical crimson when rope is about to snap / instant crack */
   DANGER_ROPE: 0xf43f5e,
+  /** Safe long-TTL green-cyan tint */
+  SAFE_ROPE: 0x34d399,
   /** Fuel bottle emerald-lime glow */
   FUEL_GLOW: 0x22d3ee,
   FUEL_LIQUID: 0x34d399,
