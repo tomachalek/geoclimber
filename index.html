@@ -34,14 +34,14 @@
       <header id="hud" class="hud hidden">
         <div class="hud-left">
           <div class="stat-pill height-pill">
-            <span class="stat-label">ASCENT</span>
-            <span id="height-value" class="stat-value">0.0m</span>
+            <span class="stat-label">SURFACE ASCENT</span>
+            <span id="height-value" class="stat-value">0.0 / 95m</span>
           </div>
           <div class="stat-pill best-pill">
             <span class="stat-label">BEST</span>
             <span id="best-value" class="stat-value">0.0m</span>
           </div>
-          <div id="strata-pill" class="strata-pill">Basalt Fissure</div>
+          <div id="strata-pill" class="strata-pill">Deep Basalt Bedrock</div>
         </div>
 
         <div class="hud-center">
@@ -120,15 +120,15 @@
             <div id="difficulty-picker" class="difficulty-picker">
               <button class="diff-btn" data-diff="easy">
                 <span class="diff-name">CADET</span>
-                <span class="diff-meta">Durable elastic • long battery</span>
+                <span class="diff-meta">70m climb • durable elastic</span>
               </button>
               <button class="diff-btn selected" data-diff="normal">
                 <span class="diff-name">GEOLOGIST</span>
-                <span class="diff-meta">Balanced elastic • standard</span>
+                <span class="diff-meta">95m climb • balanced</span>
               </button>
               <button class="diff-btn" data-diff="hard">
                 <span class="diff-name">ABYSSAL</span>
-                <span class="diff-meta">Brittle elastic • scarce power</span>
+                <span class="diff-meta">125m climb • brittle elastic</span>
               </button>
             </div>
           </div>
@@ -136,18 +136,48 @@
           <div class="how-to">
             <div class="how-step">
               <span class="step-num">1</span>
-              <span>Each turn gives your <strong class="pink-text">pink leg</strong> a random elastic rope size (shown by the <strong>pink circle</strong>). Stretch it past the circle to snap back &amp; hoist yourself upward!</span>
+              <span>Each turn gives your <strong class="pink-text">pink leg</strong> a random elastic rope. The <strong>bold dashed line</strong> shows its final size; the <strong>thin line</strong> shows elastic stretch that hoists you up!</span>
             </div>
             <div class="how-step">
               <span class="step-num">2</span>
-              <span><strong>Hold RMB / W / Space</strong> (or <strong>▲ WINCH</strong> on mobile) to power the electric winch &amp; shorten your ropes — works best at sharp V-angles, strains &amp; drains battery near 180°!</span>
+              <span><strong>Hold RMB / W / Space</strong> (or <strong>▲ WINCH</strong>) to reel ropes shorter. Climb through basalt, fossil beds, gravel &amp; topsoil to the <strong>surface scientific tent</strong>!</span>
             </div>
             <div class="how-step">
               <span class="step-num">3</span>
-              <span>Watch each rope's <strong>circular health ring</strong>, collect glowing <strong class="fuel-text">battery cells</strong>, and use <strong>scroll / pinch</strong> to zoom out &amp; plan.</span>
+              <span>Attach your final ropes to the <strong>tent ceiling</strong> to swing out onto the surface where the lead scientist awaits. Scroll/pinch to zoom.</span>
             </div>
           </div>
           <button id="play-btn" class="primary-btn">BEGIN ASCENT</button>
+        </div>
+      </div>
+
+      <!-- Victory Overlay (Surface Extraction) -->
+      <div id="victory-overlay" class="overlay hidden">
+        <div class="card victory-card">
+          <div class="badge badge-fuel">SURFACE REACHED • SAMPLE SECURED</div>
+          <h2 class="victory-title">MISSION COMPLETE!</h2>
+          <p class="subtitle">
+            GEO-07 climbed out of the borehole into the surface research tent! The lead scientist
+            extracted the glowing deep-core biological sample safely.
+          </p>
+          <div class="score-grid score-grid-3">
+            <div class="score-box">
+              <span class="score-label">SURFACE</span>
+              <span id="victory-height" class="score-num">95m</span>
+            </div>
+            <div class="score-box">
+              <span class="score-label">HULL LEFT</span>
+              <span id="victory-hull" class="score-num">100%</span>
+            </div>
+            <div class="score-box">
+              <span class="score-label">TIME</span>
+              <span id="victory-time" class="score-num">1:12</span>
+            </div>
+          </div>
+          <div class="gameover-actions">
+            <button id="victory-retry-btn" class="primary-btn">NEW EXPEDITION</button>
+            <button id="victory-menu-btn" class="secondary-btn">CHANGE PROFILE</button>
+          </div>
         </div>
       </div>
 

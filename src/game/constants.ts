@@ -82,7 +82,8 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
   easy: {
     id: 'easy',
     label: 'CADET',
-    subtitle: 'Durable elastic • long battery',
+    subtitle: '70m climb • durable elastic',
+    targetHeight: 70,
     maxExcessRatio: 2.25,
     fatigueMult: 0.72,
     batteryBurnRate: 18,
@@ -91,7 +92,8 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
   normal: {
     id: 'normal',
     label: 'GEOLOGIST',
-    subtitle: 'Balanced elastic • standard',
+    subtitle: '95m climb • balanced',
+    targetHeight: 95,
     maxExcessRatio: 1.85,
     fatigueMult: 1.0,
     batteryBurnRate: 24,
@@ -100,7 +102,8 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
   hard: {
     id: 'hard',
     label: 'ABYSSAL',
-    subtitle: 'Brittle elastic • scarce power',
+    subtitle: '125m climb • brittle elastic',
+    targetHeight: 125,
     maxExcessRatio: 1.5,
     fatigueMult: 1.35,
     batteryBurnRate: 31,

@@ -1,5 +1,5 @@
 import { SoundEngine } from './audio';
-import { BIOMES, COLORS, DIFFICULTIES, PHYSICS } from './constants';
+import { COLORS, DIFFICULTIES, PHYSICS } from './constants';
 import {
   collectBatteryCells,
   computeAimPreview,
@@ -21,7 +21,7 @@ import type {
   ThreadState,
   Vec2,
 } from './types';
-import { WorldGenerator } from './worldGen';
+import { getStrataLabel, WorldGenerator } from './worldGen';
 
 const BEST_STORAGE_KEY = 'elastor_best_height_v1';
 const DIFF_STORAGE_KEY = 'elastor_difficulty_v1';
@@ -47,7 +47,10 @@ export class ElastorGame {
   private newBestCelebrated = false;
   private nextMilestone = 25;
   private stepsCompleted = 0;
-  private lastBiomeIdx = -1;
+  private lastStrataLabel = '';
+  private runElapsed = 0;
+  private victoryCardDelay = 0;
+  private victoryConfettiCooldown = 0;
 
   // Pointer, mouse-chording, multi-touch zoom & swing-pump tracking
   private pointerScreen: Vec2 = { x: window.innerWidth * 0.35, y: window.innerHeight * 0.35 };
@@ -103,6 +106,10 @@ export class ElastorGame {
   private readonly hintTextEl: HTMLElement;
   private readonly toastEl: HTMLElement;
   private readonly titleOverlayEl: HTMLElement;
+  private readonly victoryOverlayEl: HTMLElement;
+  private readonly victoryHeightEl: HTMLElement;
+  private readonly victoryHullEl: HTMLElement;
+  private readonly victoryTimeEl: HTMLElement;
   private readonly gameoverOverlayEl: HTMLElement;
   private readonly gameoverReasonEl: HTMLElement;
   private readonly finalHeightEl: HTMLElement;
@@ -140,6 +147,10 @@ export class ElastorGame {
     this.hintTextEl = document.getElementById('hint-text')!;
     this.toastEl = document.getElementById('toast')!;
     this.titleOverlayEl = document.getElementById('title-overlay')!;
+    this.victoryOverlayEl = document.getElementById('victory-overlay')!;
+    this.victoryHeightEl = document.getElementById('victory-height')!;
+    this.victoryHullEl = document.getElementById('victory-hull')!;
+    this.victoryTimeEl = document.getElementById('victory-time')!;
     this.gameoverOverlayEl = document.getElementById('gameover-overlay')!;
     this.gameoverReasonEl = document.getElementById('gameover-reason')!;
     this.finalHeightEl = document.getElementById('final-height')!;
@@ -291,6 +302,16 @@ export class ElastorGame {
       this.initRun('TITLE');
     });
 
+    document.getElementById('victory-retry-btn')!.addEventListener('click', () => {
+      this.sound.unlock();
+      this.initRun('TWO_LEGS');
+    });
+
+    document.getElementById('victory-menu-btn')!.addEventListener('click', () => {
+      this.sound.unlock();
+      this.initRun('TITLE');
+    });
+
     document.getElementById('restart-btn')!.addEventListener('click', () => {
       this.sound.unlock();
       this.initRun('TWO_LEGS');
@@ -310,7 +331,7 @@ export class ElastorGame {
       if (e.code === 'KeyW' || e.code === 'ArrowUp') {
         this.keyWinchHeld = true;
       } else if (e.code === 'Space') {
-        if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') {
+        if (this.phase === 'TITLE' || this.phase === 'GAME_OVER' || this.phase === 'VICTORY') {
           this.sound.unlock();
           this.initRun('TWO_LEGS');
         } else {
@@ -322,7 +343,10 @@ export class ElastorGame {
         this.setTargetZoom(1.0);
       } else if (e.code === 'KeyR' && this.phase !== 'TITLE') {
         this.initRun('TWO_LEGS');
-      } else if (e.code === 'Enter' && (this.phase === 'TITLE' || this.phase === 'GAME_OVER')) {
+      } else if (
+        e.code === 'Enter' &&
+        (this.phase === 'TITLE' || this.phase === 'GAME_OVER' || this.phase === 'VICTORY')
+      ) {
         this.sound.unlock();
         this.initRun('TWO_LEGS');
       }
@@ -353,8 +377,9 @@ export class ElastorGame {
   }
 
   private initRun(targetPhase: 'TITLE' | 'TWO_LEGS'): void {
-    this.world.reset(Date.now(), this.difficulty.batteriesPerChunk);
+    this.world.reset(Date.now(), this.difficulty.batteriesPerChunk, this.difficulty.targetHeight);
     this.renderer.clearChunks();
+    this.renderer.setSurfaceCamp(this.world.getSurfaceCamp());
 
     this.robot = {
       pos: { x: 0, y: 0.25 },
@@ -450,7 +475,10 @@ export class ElastorGame {
     this.newBestCelebrated = false;
     this.nextMilestone = 25;
     this.stepsCompleted = 0;
-    this.lastBiomeIdx = -1;
+    this.lastStrataLabel = '';
+    this.runElapsed = 0;
+    this.victoryCardDelay = 0;
+    this.victoryConfettiCooldown = 0;
     this.activeTouchId = null;
     this.activeTouches.clear();
     this.lastTwoFingerDist = null;
@@ -476,15 +504,19 @@ export class ElastorGame {
   private updateOverlays(): void {
     const isTitle = this.phase === 'TITLE';
     const isGameOver = this.phase === 'GAME_OVER';
-    const showDefaultCursor = isTitle || isGameOver;
+    const isVictory = this.phase === 'VICTORY';
+    const showDefaultCursor = isTitle || isGameOver || isVictory;
 
     this.titleOverlayEl.classList.toggle('hidden', !isTitle);
     this.gameoverOverlayEl.classList.toggle('hidden', !isGameOver);
+    if (!isVictory) {
+      this.victoryOverlayEl.classList.add('hidden');
+    }
     this.hudEl.classList.toggle('hidden', isTitle);
-    this.bottomBarEl.classList.toggle('hidden', isTitle || isGameOver);
+    this.bottomBarEl.classList.toggle('hidden', isTitle || isGameOver || isVictory);
     this.canvasContainer.classList.toggle('show-cursor', showDefaultCursor);
 
-    if (isTitle || isGameOver) {
+    if (isTitle || isGameOver || isVictory) {
       this.ropeMeterLeftEl.classList.add('hidden');
       this.ropeMeterRightEl.classList.add('hidden');
       this.aimHealthBadgeEl.classList.add('hidden');
@@ -492,14 +524,14 @@ export class ElastorGame {
   }
 
   private updateHud(): void {
-    const displayHeight = Math.max(0, this.maxHeight);
-    this.heightValEl.textContent = `${displayHeight.toFixed(1)}m`;
+    const displayHeight = Math.max(0, Math.min(this.difficulty.targetHeight, this.maxHeight));
+    this.heightValEl.textContent = `${displayHeight.toFixed(1)} / ${this.difficulty.targetHeight}m`;
     this.bestValEl.textContent = `${Math.max(this.bestHeight, displayHeight).toFixed(1)}m`;
 
-    const biomeIdx = Math.max(0, Math.floor(Math.max(0, this.robot.pos.y) / 36)) % BIOMES.length;
-    if (biomeIdx !== this.lastBiomeIdx) {
-      this.lastBiomeIdx = biomeIdx;
-      this.strataPillEl.textContent = BIOMES[biomeIdx].name;
+    const strata = getStrataLabel(this.robot.pos.y, this.difficulty.targetHeight);
+    if (strata !== this.lastStrataLabel) {
+      this.lastStrataLabel = strata;
+      this.strataPillEl.textContent = strata;
     }
 
     const isLeft = this.activeLeg === 'L';
@@ -538,7 +570,7 @@ export class ElastorGame {
 
   /** Updates the circular rope health meters near the robot body + live stretch-health badge near crosshair */
   private updateWorldBadges(): void {
-    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') {
+    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER' || this.phase === 'VICTORY') {
       this.ropeMeterLeftEl.classList.add('hidden');
       this.ropeMeterRightEl.classList.add('hidden');
       this.aimHealthBadgeEl.classList.add('hidden');
@@ -616,7 +648,12 @@ export class ElastorGame {
   }
 
   private updateHint(): void {
-    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER' || this.stepsCompleted >= 2) {
+    if (
+      this.phase === 'TITLE' ||
+      this.phase === 'GAME_OVER' ||
+      this.phase === 'VICTORY' ||
+      this.stepsCompleted >= 2
+    ) {
       this.hintBannerEl.classList.add('hidden');
       return;
     }
@@ -624,9 +661,9 @@ export class ElastorGame {
     this.hintBannerEl.classList.remove('hidden');
     const len = this.nextRopeLength.toFixed(1);
     if (this.phase === 'SWINGING') {
-      this.hintTextEl.textContent = `Aim PAST the ${len}m pink circle so the bungee snaps back & pulls you up!`;
+      this.hintTextEl.textContent = `Bold line = ${len}m rope size. Thin line = elastic stretch that hoists you up!`;
     } else {
-      this.hintTextEl.textContent = `Pink circle = final ${len}m rope size. Stretch past it to hoist upward!`;
+      this.hintTextEl.textContent = `Hold cavern to drop pink leg & swing — bold dash = ${len}m rope, thin = stretch!`;
     }
   }
 
@@ -660,7 +697,7 @@ export class ElastorGame {
   }
 
   private onWheel = (e: WheelEvent): void => {
-    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') return;
+    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER' || this.phase === 'VICTORY') return;
     e.preventDefault();
     const delta = Math.sign(e.deltaY) * Math.min(0.22, Math.abs(e.deltaY) * 0.0014);
     this.setTargetZoom(this.targetZoom + delta);
@@ -696,7 +733,7 @@ export class ElastorGame {
   }
 
   private onMouseDown = (e: MouseEvent): void => {
-    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') return;
+    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER' || this.phase === 'VICTORY') return;
     this.sound.unlock();
     this.isPointerTouch = false;
     this.pointerInitialized = true;
@@ -738,7 +775,7 @@ export class ElastorGame {
 
   private onTouchPointerDown = (e: PointerEvent): void => {
     if (e.pointerType !== 'touch') return;
-    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') return;
+    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER' || this.phase === 'VICTORY') return;
 
     e.preventDefault();
     this.sound.unlock();
@@ -931,6 +968,39 @@ export class ElastorGame {
     }
   }
 
+  private triggerVictory(): void {
+    if (this.phase === 'VICTORY' || this.phase === 'GAME_OVER') return;
+    this.phase = 'VICTORY';
+    this.activeTouchId = null;
+    this.activeTouches.clear();
+    this.lmbHeld = false;
+    this.rmbHeld = false;
+    this.keyWinchHeld = false;
+    this.touchWinchHeld = false;
+    this.currentWinchActive = false;
+
+    this.maxHeight = Math.max(this.maxHeight, this.difficulty.targetHeight);
+    if (this.maxHeight > this.bestHeight) {
+      this.bestHeight = this.maxHeight;
+      this.saveBestHeight(this.bestHeight);
+    }
+
+    const mins = Math.floor(this.runElapsed / 60);
+    const secs = Math.floor(this.runElapsed % 60);
+    this.victoryHeightEl.textContent = `${this.difficulty.targetHeight}m`;
+    this.victoryHullEl.textContent = `${Math.round(this.robot.hull)}%`;
+    this.victoryTimeEl.textContent = `${mins}:${secs.toString().padStart(2, '0')}`;
+
+    this.sound.playVictoryFanfare();
+    this.showToast('SURFACE REACHED — SCIENTIST EXTRACTING SAMPLE!', 'fuel');
+    this.setTargetZoom(1.15);
+    this.victoryCardDelay = 1.75; // Let player enjoy watching the happy scientist jump & celebrate first!
+
+    this.updateOverlays();
+    this.updateHud();
+    this.updateHint();
+  }
+
   private triggerGameOver(reason: string): void {
     if (this.phase === 'GAME_OVER') return;
     this.phase = 'GAME_OVER';
@@ -957,7 +1027,7 @@ export class ElastorGame {
   }
 
   private isWinchRequested(): boolean {
-    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') return false;
+    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER' || this.phase === 'VICTORY') return false;
     return this.rmbHeld || this.keyWinchHeld || this.touchWinchHeld;
   }
 
@@ -1000,7 +1070,37 @@ export class ElastorGame {
       this.currentWinchActive = false;
     }
 
+    if (this.phase === 'VICTORY') {
+      // Gently let GEO-07 settle inside the sunlit research tent while scientist celebrates!
+      stepPhysics(this.robot, this.threads, chunks, dt, false, 0, false);
+      this.victoryConfettiCooldown -= dt;
+      if (this.victoryConfettiCooldown <= 0) {
+        const camp = this.world.getSurfaceCamp();
+        const colors = [COLORS.ACTIVE_LEG_BRIGHT, COLORS.BATTERY_CORE, 0xfbbf24, 0x38bdf8];
+        const col = colors[Math.floor(Math.random() * colors.length)];
+        this.renderer.spawnBurst(
+          { x: camp.centerX + (Math.random() - 0.5) * 9, y: camp.y + 3.5 + Math.random() * 2.5 },
+          { x: 0, y: 1 },
+          col,
+          10,
+          2.0,
+          6.5
+        );
+        this.victoryConfettiCooldown = 0.28;
+      }
+      if (this.victoryCardDelay > 0) {
+        this.victoryCardDelay -= dt;
+        if (this.victoryCardDelay <= 0) {
+          this.victoryOverlayEl.classList.remove('hidden');
+        }
+      }
+      return;
+    }
+
     if (this.phase !== 'GAME_OVER') {
+      if (this.phase !== 'TITLE') {
+        this.runElapsed += dt;
+      }
       const { collisions, snaps } = stepPhysics(
         this.robot,
         this.threads,
@@ -1100,14 +1200,8 @@ export class ElastorGame {
       if (this.phase !== 'TITLE') {
         if (this.robot.pos.y > this.maxHeight) {
           this.maxHeight = this.robot.pos.y;
-          this.heightValEl.textContent = `${this.maxHeight.toFixed(1)}m`;
-
-          const biomeIdx =
-            Math.max(0, Math.floor(Math.max(0, this.robot.pos.y) / 36)) % BIOMES.length;
-          if (biomeIdx !== this.lastBiomeIdx) {
-            this.lastBiomeIdx = biomeIdx;
-            this.strataPillEl.textContent = BIOMES[biomeIdx].name;
-          }
+          const clampedH = Math.min(this.difficulty.targetHeight, this.maxHeight);
+          this.heightValEl.textContent = `${clampedH.toFixed(1)} / ${this.difficulty.targetHeight}m`;
 
           if (this.bestHeight > 2 && this.maxHeight > this.bestHeight && !this.newBestCelebrated) {
             this.newBestCelebrated = true;
@@ -1115,7 +1209,7 @@ export class ElastorGame {
             this.showToast('NEW RECORD ASCENT!', 'gold');
           }
 
-          if (this.maxHeight >= this.nextMilestone) {
+          if (this.maxHeight >= this.nextMilestone && this.nextMilestone < this.difficulty.targetHeight - 5) {
             this.sound.playMilestone();
             this.showToast(`${this.nextMilestone}m ASCENDED!`, 'gold');
             this.nextMilestone += 25;
@@ -1124,6 +1218,24 @@ export class ElastorGame {
           if (this.maxHeight > this.bestHeight) {
             this.bestValEl.textContent = `${this.maxHeight.toFixed(1)}m`;
           }
+        }
+
+        const strata = getStrataLabel(this.robot.pos.y, this.difficulty.targetHeight);
+        if (strata !== this.lastStrataLabel) {
+          this.lastStrataLabel = strata;
+          this.strataPillEl.textContent = strata;
+        }
+
+        // Check if GEO-07 reached the surface scientific research tent!
+        const camp = this.world.getSurfaceCamp();
+        const insideTentX = Math.abs(this.robot.pos.x - camp.centerX) <= camp.tentHalfWidth + 2;
+        const landedOnPlatform =
+          this.robot.pos.y >= camp.y + 0.2 &&
+          Math.abs(this.robot.pos.x - camp.centerX) >= camp.holeHalfWidth - 0.35;
+        const clearedBorehole = this.robot.pos.y >= camp.y + 1.35;
+        if (insideTentX && (landedOnPlatform || clearedBorehole)) {
+          this.triggerVictory();
+          return;
         }
 
         const abyssY = Math.max(-6.5, this.maxHeight - PHYSICS.ABYSS_DROP_LIMIT);

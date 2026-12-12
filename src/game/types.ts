@@ -11,6 +11,8 @@ export interface DifficultyConfig {
   id: DifficultyId;
   label: string;
   subtitle: string;
+  /** Target surface altitude (meters) where the scientific tent & scientist await */
+  targetHeight: number;
   /** Max stretch excess ratio ((dist - naturalLen) / naturalLen) before instant snap */
   maxExcessRatio: number;
   /** Multiplier on dynamic stretch-cycle & winch strain fatigue damage */
@@ -26,6 +28,7 @@ export type PlayPhase =
   | 'TWO_LEGS'
   | 'SWINGING'
   | 'SHOOTING'
+  | 'VICTORY'
   | 'GAME_OVER';
 
 export interface BatteryCell {
@@ -58,6 +61,26 @@ export interface SpikeTip {
   radius: number;
 }
 
+export type StrataLayer = 'bedrock' | 'sediment' | 'gravel' | 'soil';
+
+export interface FossilProp {
+  kind: 'dino_skeleton' | 'dino_skull' | 'ammonite' | 'pebble_cluster' | 'crystal_vein' | 'root_cluster';
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  flipX: boolean;
+}
+
+export interface SurfaceCampInfo {
+  y: number;
+  centerX: number;
+  holeHalfWidth: number;
+  tentHalfWidth: number;
+  tentPeakY: number;
+  scientistX: number;
+}
+
 export interface RockChunk {
   id: number;
   yStart: number;
@@ -68,7 +91,9 @@ export interface RockChunk {
   segments: RockSegment[];
   spikeTips: SpikeTip[];
   batteries: BatteryCell[];
+  fossils: FossilProp[];
   biomeIndex: number;
+  isSurfaceChunk: boolean;
 }
 
 export interface ThreadState {

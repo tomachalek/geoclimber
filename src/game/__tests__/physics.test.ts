@@ -102,6 +102,28 @@ describe('WorldGenerator', () => {
 
     const totalBatteries = chunks.reduce((acc, c) => acc + c.batteries.length, 0);
     expect(totalBatteries).toBeGreaterThanOrEqual(4);
+
+    // Embedded fossils & dinosaur skeletons spawn across the geological strata
+    const allFossils = chunks.flatMap((c) => c.fossils);
+    expect(allFossils.length).toBeGreaterThanOrEqual(10);
+    expect(allFossils.some((f) => f.kind === 'dino_skeleton' || f.kind === 'dino_skull')).toBe(true);
+  });
+
+  it('generates surface borehole opening with attachable scientific tent ceiling', () => {
+    const gen = new WorldGenerator(42, 2, 70);
+    const camp = gen.getSurfaceCamp();
+    const chunks = gen.ensureChunksForY(54, 78);
+
+    // Standing near the top of the borehole, aiming straight up at the tent ceiling hits cleanly!
+    const hitCeiling = raycastRock(
+      { x: camp.centerX, y: camp.y - 1.5 },
+      { x: 0, y: 1 },
+      12,
+      chunks
+    );
+    expect(hitCeiling).not.toBeNull();
+    expect(hitCeiling!.point.y).toBeGreaterThan(camp.y + 4.0);
+    expect(hitCeiling!.point.y).toBeLessThanOrEqual(camp.tentPeakY + 0.1);
   });
 });
 
@@ -178,7 +200,9 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
       islands: [],
       spikeTips: [],
       batteries: [],
+      fossils: [],
       biomeIndex: 0,
+      isSurfaceChunk: false,
       segments: [{ ax: -0.5, ay: 2.5, bx: 1.5, by: 2.5, nx: 0, ny: -1, isSpikeEdge: false }],
     };
     const abradeBot = makeRobot(0, 0);
@@ -220,7 +244,9 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
       islands: [],
       spikeTips: [],
       batteries: [],
+      fossils: [],
       biomeIndex: 0,
+      isSurfaceChunk: false,
       segments: [{ ax: -5, ay: 12, bx: 5, by: 12, nx: 0, ny: -1, isSpikeEdge: false }],
     };
     const farPreview = computeAimPreview(robot, 'L', { x: 0, y: 12 }, [farChunk], 2.5, 1.85);
@@ -238,7 +264,9 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
       islands: [],
       spikeTips: [],
       batteries: [],
+      fossils: [],
       biomeIndex: 0,
+      isSurfaceChunk: false,
       segments: [{ ax: 2.0, ay: -5, bx: 2.0, by: 5, nx: -1, ny: 0, isSpikeEdge: false }],
     };
     const detached: Record<LegId, ThreadState> = {

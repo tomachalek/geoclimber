@@ -4,10 +4,12 @@ import { getSocketWorldPos } from './physics';
 import type {
   AimPreview,
   BatteryCell,
+  FossilProp,
   LegId,
   PlayPhase,
   RobotState,
   RockChunk,
+  SurfaceCampInfo,
   ThreadState,
   Vec2,
 } from './types';
@@ -234,6 +236,14 @@ export class GameRenderer {
   private readonly bottleMeshes = new Map<number, THREE.Group>();
   private readonly backWallGroup = new THREE.Group();
 
+  // Surface scientific research tent & happy scientist
+  private surfaceCampGroup: THREE.Group | null = null;
+  private scientistGroup: THREE.Group | null = null;
+  private scientistLeftArm: THREE.Group | null = null;
+  private scientistRightArm: THREE.Group | null = null;
+  private surfaceCampInfo: SurfaceCampInfo | null = null;
+  private surfaceY = 95;
+
   // Cute robot parts
   private readonly robotGroup = new THREE.Group();
   private readonly robotBodyMat: THREE.MeshStandardMaterial;
@@ -257,12 +267,13 @@ export class GameRenderer {
   // Elastic threads
   private readonly threadMeshes: Record<LegId, ElasticThreadMesh>;
 
-  // Aiming visuals
+  // Aiming visuals (bold natural-length dashes + thin stretch-tail dashed line — zero circles!)
   private readonly aimGroup = new THREE.Group();
-  private readonly rangeRing: THREE.LineLoop;
-  private readonly rangeRingMat: THREE.LineDashedMaterial;
-  private readonly targetPullRing: THREE.LineLoop;
-  private readonly targetPullRingMat: THREE.LineDashedMaterial;
+  private readonly boldDashMesh: THREE.InstancedMesh;
+  private readonly boldDashMat: THREE.MeshBasicMaterial;
+  private readonly boldDashCount = 24;
+  private readonly lengthTickMesh: THREE.Mesh;
+  private readonly lengthTickMat: THREE.MeshBasicMaterial;
   private readonly aimLine: THREE.Line;
   private readonly aimLineMat: THREE.LineDashedMaterial;
   private readonly aimLineGeo: THREE.BufferGeometry;
@@ -357,12 +368,12 @@ export class GameRenderer {
     this.scene.add(this.threadMeshes.L.group);
     this.scene.add(this.threadMeshes.R.group);
 
-    // Aiming visuals (final natural-length circle + target pull ring + sightline + crosshair)
+    // Aiming visuals (bold natural-length dashes + thin stretch-excess line + crosshair)
     const aim = this.buildAimVisuals();
-    this.rangeRing = aim.rangeRing;
-    this.rangeRingMat = aim.rangeRingMat;
-    this.targetPullRing = aim.targetPullRing;
-    this.targetPullRingMat = aim.targetPullRingMat;
+    this.boldDashMesh = aim.boldDashMesh;
+    this.boldDashMat = aim.boldDashMat;
+    this.lengthTickMesh = aim.lengthTickMesh;
+    this.lengthTickMat = aim.lengthTickMat;
     this.aimLine = aim.aimLine;
     this.aimLineMat = aim.aimLineMat;
     this.aimLineGeo = aim.aimLineGeo;
@@ -500,6 +511,27 @@ export class GameRenderer {
       this.scene.remove(bGroup);
     }
     this.bottleMeshes.clear();
+
+    if (this.surfaceCampGroup) {
+      this.disposeGroup(this.surfaceCampGroup);
+      this.scene.remove(this.surfaceCampGroup);
+      this.surfaceCampGroup = null;
+      this.scientistGroup = null;
+      this.scientistLeftArm = null;
+      this.scientistRightArm = null;
+      this.surfaceCampInfo = null;
+    }
+  }
+
+  public setSurfaceCamp(camp: SurfaceCampInfo): void {
+    this.surfaceY = camp.y;
+    this.surfaceCampInfo = camp;
+    if (this.surfaceCampGroup) {
+      this.disposeGroup(this.surfaceCampGroup);
+      this.scene.remove(this.surfaceCampGroup);
+    }
+    this.surfaceCampGroup = this.buildSurfaceCampMesh(camp);
+    this.scene.add(this.surfaceCampGroup);
   }
 
   public syncChunks(chunks: RockChunk[]): void {
@@ -616,7 +648,7 @@ export class GameRenderer {
     dt: number,
     time: number
   ): void {
-    // 1. Update subtle biome atmosphere based on altitude
+    // 1. Update atmosphere: transitions from deep subterranean strata to bright daylight at the surface!
     const biomeFloat = Math.max(0, robot.pos.y) / 36;
     const bIdx0 = Math.floor(biomeFloat) % BIOMES.length;
     const bIdx1 = (bIdx0 + 1) % BIOMES.length;
@@ -629,11 +661,24 @@ export class GameRenderer {
     this.currentAmbientSky.setHex(p0.ambient).lerp(new THREE.Color(p1.ambient), smoothT);
     this.currentRimColor.setHex(p0.rimLight).lerp(new THREE.Color(p1.rimLight), smoothT);
 
+    // Brighten smoothly into alpine sunlit sky as GEO-07 approaches the surface borehole!
+    const daylightBlend = Math.max(
+      0,
+      Math.min(1, (robot.pos.y - (this.surfaceY - 22)) / 22)
+    );
+    const daySmooth = daylightBlend * daylightBlend * (3 - 2 * daylightBlend);
+    if (daySmooth > 0.001) {
+      this.currentFogColor.lerp(new THREE.Color(0x7cc4fa), daySmooth);
+      this.currentAmbientSky.lerp(new THREE.Color(0xeef6ff), daySmooth);
+      this.currentRimColor.lerp(new THREE.Color(0xfde68a), daySmooth);
+    }
+
     (this.scene.background as THREE.Color).copy(this.currentFogColor);
     this.fog.color.copy(this.currentFogColor);
-    // Thin fog slightly when zoomed out so tactical scouting remains crystal clear
-    this.fog.density = 0.021 / Math.sqrt(Math.max(0.85, zoomLevel));
+    this.fog.density =
+      (0.021 * (1 - daySmooth * 0.62)) / Math.sqrt(Math.max(0.85, zoomLevel));
     this.ambientLight.color.copy(this.currentAmbientSky);
+    this.ambientLight.intensity = 1.05 + daySmooth * 0.65;
     this.rimLight.color.copy(this.currentRimColor);
 
     // 2. Smooth 2.5D camera tracking following curvy fissure with subtle 3D parallax, zoom & shake
@@ -661,13 +706,18 @@ export class GameRenderer {
     this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
     this.camera.lookAt(this.camLook.x, this.camLook.y, 0);
 
-    // Keep key light & background strata centered on curving fissure
+    // Keep key light & background strata centered on curving fissure (clamped below surface so open sky shines above!)
     this.keyLight.position.set(this.camPos.x + 7, this.camPos.y + 12, 16);
     this.keyLight.target.position.set(this.camPos.x, this.camPos.y, 0);
     this.keyLight.target.updateMatrixWorld();
 
     this.backWallGroup.position.x = Math.floor(this.camPos.x / 6.8) * 6.8;
-    this.backWallGroup.position.y = Math.floor(this.camPos.y / 12) * 12;
+    // Top of backWall plane is at local y = +75 -> clamp its center <= surfaceY - 75 so daylight sky appears cleanly above surfaceY!
+    const maxBackWallY = this.surfaceY - 75;
+    this.backWallGroup.position.y = Math.min(maxBackWallY, Math.floor(this.camPos.y / 12) * 12);
+
+    // Animate the happy scientist at the surface research tent!
+    this.updateScientistAnimation(robot, phase, dt, time);
 
     // 3. Update cute robot transform, expressive face & winch motor FX
     this.updateRobotVisual(robot, threads, activeLeg, phase, aim, winchActive, dt, time);
@@ -999,23 +1049,27 @@ export class GameRenderer {
 
   private buildChunkMesh(chunk: RockChunk): THREE.Group {
     const group = new THREE.Group();
-    const palette = BIOMES[chunk.biomeIndex % BIOMES.length];
+    if (chunk.leftPoints.length < 2 || chunk.rightPoints.length < 2) {
+      return group;
+    }
 
+    // Vertex-colored geological strata material (transitions smoothly: bedrock -> fossil limestone -> gravel -> topsoil!)
     const rockMat = new THREE.MeshStandardMaterial({
-      color: palette.rockPrimary,
-      roughness: 0.88,
-      metalness: 0.08,
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.9,
+      metalness: 0.06,
       flatShading: true,
     });
 
     const islandMat = new THREE.MeshStandardMaterial({
-      color: palette.rockAccent,
-      roughness: 0.82,
-      metalness: 0.14,
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.85,
+      metalness: 0.1,
       flatShading: true,
     });
 
-    // Extrude backward into the chimney (-4.8 -> 0) with crisp minimal XY bevel so front ceiling/wall silhouettes match z=0 physics 1-to-1!
     const extrudeOpts: THREE.ExtrudeGeometryOptions = {
       depth: 4.8,
       bevelEnabled: true,
@@ -1025,7 +1079,9 @@ export class GameRenderer {
       curveSegments: 1,
     };
 
-    // Left wall 3D solid (dynamic outer boundary so sweeping curvy fissures & zoom-outs never clip!)
+    const topPad = chunk.isSurfaceChunk ? 0 : 0.15;
+
+    // Left wall 3D solid
     let minLeftX = Infinity;
     for (const p of chunk.leftPoints) {
       if (p.x < minLeftX) minLeftX = p.x;
@@ -1036,16 +1092,17 @@ export class GameRenderer {
     for (const p of chunk.leftPoints) {
       leftShape.lineTo(p.x, p.y);
     }
-    leftShape.lineTo(outerLeftX, chunk.yEnd + 0.15);
+    leftShape.lineTo(outerLeftX, chunk.yEnd + topPad);
     leftShape.closePath();
 
     const leftGeo = new THREE.ExtrudeGeometry(leftShape, extrudeOpts);
     leftGeo.translate(0, 0, -4.8);
     this.roughenExtrudedFaces(leftGeo, chunk.id * 17 + 1);
+    this.applyStrataVertexColors(leftGeo, false);
     const leftMesh = new THREE.Mesh(leftGeo, rockMat);
     group.add(leftMesh);
 
-    // Right wall 3D solid (dynamic outer boundary)
+    // Right wall 3D solid
     let maxRightX = -Infinity;
     for (const p of chunk.rightPoints) {
       if (p.x > maxRightX) maxRightX = p.x;
@@ -1056,16 +1113,17 @@ export class GameRenderer {
     for (const p of chunk.rightPoints) {
       rightShape.lineTo(p.x, p.y);
     }
-    rightShape.lineTo(outerRightX, chunk.yEnd + 0.15);
+    rightShape.lineTo(outerRightX, chunk.yEnd + topPad);
     rightShape.closePath();
 
     const rightGeo = new THREE.ExtrudeGeometry(rightShape, extrudeOpts);
     rightGeo.translate(0, 0, -4.8);
     this.roughenExtrudedFaces(rightGeo, chunk.id * 17 + 2);
+    this.applyStrataVertexColors(rightGeo, false);
     const rightMesh = new THREE.Mesh(rightGeo, rockMat);
     group.add(rightMesh);
 
-    // Optional central spiky rock islands (front face aligned cleanly to z=0)
+    // Optional central rock islands
     for (let idx = 0; idx < chunk.islands.length; idx++) {
       const poly = chunk.islands[idx];
       if (poly.length < 3) continue;
@@ -1085,11 +1143,482 @@ export class GameRenderer {
       });
       iGeo.translate(0, 0, -2.8);
       this.roughenExtrudedFaces(iGeo, chunk.id * 31 + idx);
+      this.applyStrataVertexColors(iGeo, true);
       const iMesh = new THREE.Mesh(iGeo, islandMat);
       group.add(iMesh);
     }
 
+    // Embedded geological props: dinosaur skeletons, skulls, ammonites, gravel cobbles, roots, crystals!
+    for (const fossil of chunk.fossils) {
+      group.add(this.buildFossilMesh(fossil));
+    }
+
     return group;
+  }
+
+  /** Paints rich geological strata layers (basalt bedrock -> fossil limestone -> gravel -> rich topsoil) across rock vertices */
+  private applyStrataVertexColors(geo: THREE.BufferGeometry, isIsland: boolean): void {
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+    const cAlt = new THREE.Color();
+    const surfaceY = Math.max(20, this.surfaceY);
+
+    const bedrockA = new THREE.Color(0x323b4f);
+    const bedrockB = new THREE.Color(0x47536b);
+    const sedimentA = new THREE.Color(0x8c6d52);
+    const sedimentB = new THREE.Color(0xb09070);
+    const gravelA = new THREE.Color(0x706960);
+    const gravelB = new THREE.Color(0x8e8477);
+    const soilA = new THREE.Color(0x5b3d2a);
+    const soilB = new THREE.Color(0x3b2619);
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+
+      // Gently undulating horizontal strata wave
+      const waveY = y + Math.sin(x * 0.28) * 0.85 + Math.cos(x * 0.11 + 1.2) * 0.55;
+      const frac = Math.max(0, Math.min(1, waveY / surfaceY));
+      const band = 0.5 + 0.5 * Math.sin(waveY * 1.9 + Math.sin(x * 0.45) * 0.7);
+      const hash = Math.sin(x * 23.17 + y * 51.73 + z * 11.3) * 43758.5453;
+      const grit = hash - Math.floor(hash);
+
+      if (frac < 0.28) {
+        c.copy(bedrockA).lerp(bedrockB, band * 0.75 + grit * 0.25);
+      } else if (frac < 0.34) {
+        const blend = (frac - 0.28) / 0.06;
+        c.copy(bedrockA).lerp(bedrockB, band);
+        cAlt.copy(sedimentA).lerp(sedimentB, band);
+        c.lerp(cAlt, blend);
+      } else if (frac < 0.6) {
+        c.copy(sedimentA).lerp(sedimentB, band * 0.8 + grit * 0.2);
+      } else if (frac < 0.66) {
+        const blend = (frac - 0.6) / 0.06;
+        c.copy(sedimentA).lerp(sedimentB, band);
+        cAlt.copy(gravelA).lerp(gravelB, grit);
+        c.lerp(cAlt, blend);
+      } else if (frac < 0.82) {
+        // Gravel layer gets mottled cobble-speckled tones
+        c.copy(gravelA).lerp(gravelB, grit * 0.75 + band * 0.25);
+      } else if (frac < 0.87) {
+        const blend = (frac - 0.82) / 0.05;
+        c.copy(gravelA).lerp(gravelB, grit);
+        cAlt.copy(soilA).lerp(soilB, band);
+        c.lerp(cAlt, blend);
+      } else {
+        c.copy(soilA).lerp(soilB, band * 0.65 + grit * 0.35);
+      }
+
+      // Slightly darken deeper z recesses for richer 3D relief
+      const depthShade = z < -1.0 ? 0.76 : isIsland ? 0.88 : 1.0;
+      colors[i * 3] = c.r * depthShade;
+      colors[i * 3 + 1] = c.g * depthShade;
+      colors[i * 3 + 2] = c.b * depthShade;
+    }
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
+
+  /** Builds charming embedded 3D fossils & geological details framed on the cut-away cliff face */
+  private buildFossilMesh(prop: FossilProp): THREE.Group {
+    const g = new THREE.Group();
+    g.position.set(prop.x, prop.y, 0.17);
+    g.rotation.z = prop.rotation;
+    g.scale.set(prop.flipX ? -prop.scale : prop.scale, prop.scale, prop.scale);
+
+    const boneMat = new THREE.MeshStandardMaterial({
+      color: 0xefe5d1,
+      roughness: 0.72,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const darkSocketMat = new THREE.MeshStandardMaterial({
+      color: 0x2c221b,
+      roughness: 0.95,
+    });
+
+    if (prop.kind === 'dino_skeleton') {
+      // Curved dinosaur spine (8 vertebrae) + ribcage + cute blocky skull!
+      for (let i = 0; i < 8; i++) {
+        const t = i / 7;
+        const sx = -1.25 + t * 2.15;
+        const sy = Math.sin(t * Math.PI) * 0.35;
+        const v = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.14), boneMat);
+        v.position.set(sx, sy, 0);
+        v.rotation.z = Math.cos(t * Math.PI) * 0.3;
+        g.add(v);
+
+        // Arched rib pairs along torso
+        if (i >= 2 && i <= 6) {
+          const ribLen = 0.56 - Math.abs(i - 4) * 0.08;
+          const rib = new THREE.Mesh(new THREE.BoxGeometry(0.08, ribLen, 0.1), boneMat);
+          rib.position.set(sx, sy - ribLen * 0.52, 0.01);
+          rib.rotation.z = -0.18 + (i - 4) * 0.06;
+          g.add(rib);
+        }
+      }
+      // Tail vertebrae
+      for (let i = 1; i <= 3; i++) {
+        const tail = new THREE.Mesh(
+          new THREE.BoxGeometry(0.18 - i * 0.03, 0.11 - i * 0.015, 0.1),
+          boneMat
+        );
+        tail.position.set(-1.25 - i * 0.22, -i * 0.08, 0);
+        tail.rotation.z = 0.25;
+        g.add(tail);
+      }
+      // Cute T-Rex skull at the front!
+      const skull = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.38, 0.16), boneMat);
+      skull.position.set(1.18, 0.22, 0.02);
+      skull.rotation.z = -0.12;
+      g.add(skull);
+
+      const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.13, 0.14), boneMat);
+      jaw.position.set(1.14, -0.05, 0.02);
+      jaw.rotation.z = -0.25;
+      g.add(jaw);
+
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.18), darkSocketMat);
+      eye.position.set(1.12, 0.27, 0.03);
+      g.add(eye);
+    } else if (prop.kind === 'dino_skull') {
+      // Prominent fossilized dinosaur skull with eye orbit & teeth!
+      const cranium = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.52, 0.18), boneMat);
+      cranium.position.set(0, 0.12, 0);
+      g.add(cranium);
+
+      const snout = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.32, 0.16), boneMat);
+      snout.position.set(0.62, 0.04, 0);
+      g.add(snout);
+
+      const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.18, 0.15), boneMat);
+      jaw.position.set(0.32, -0.26, 0);
+      jaw.rotation.z = -0.16;
+      g.add(jaw);
+
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.2), darkSocketMat);
+      eye.position.set(-0.08, 0.18, 0.02);
+      g.add(eye);
+
+      // Tiny ivory teeth
+      for (let t = 0; t < 4; t++) {
+        const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.14, 4), boneMat);
+        tooth.rotation.z = Math.PI;
+        tooth.position.set(0.34 + t * 0.16, -0.11, 0.03);
+        g.add(tooth);
+      }
+    } else if (prop.kind === 'ammonite') {
+      // Spiral ammonite fossil shell
+      const shellMat = new THREE.MeshStandardMaterial({
+        color: 0xe5d3b3,
+        roughness: 0.65,
+        flatShading: true,
+      });
+      for (let i = 0; i < 14; i++) {
+        const a = i * 0.58;
+        const rad = 0.08 + i * 0.042;
+        const seg = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.075 + i * 0.011, 0),
+          shellMat
+        );
+        seg.position.set(Math.cos(a) * rad, Math.sin(a) * rad, 0);
+        g.add(seg);
+      }
+    } else if (prop.kind === 'pebble_cluster') {
+      // Rounded gravel cobbles & stones embedded in the conglomerate layer
+      const palette = [0x9e9589, 0x7c746a, 0xb7a996, 0x5c5750, 0x8d7968];
+      for (let i = 0; i < 6; i++) {
+        const pMat = new THREE.MeshStandardMaterial({
+          color: palette[i % palette.length],
+          roughness: 0.88,
+          flatShading: true,
+        });
+        const r = 0.18 + ((i * 37) % 10) * 0.026;
+        const pebble = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), pMat);
+        const angle = (i / 6) * Math.PI * 2 + 0.4;
+        const dist = i === 0 ? 0 : 0.35 + (i % 3) * 0.22;
+        pebble.position.set(Math.cos(angle) * dist, Math.sin(angle) * dist * 0.72, 0);
+        pebble.scale.set(1.25, 0.85, 0.45);
+        g.add(pebble);
+      }
+    } else if (prop.kind === 'crystal_vein') {
+      // Deep-core mineral crystal cluster
+      const cMat = new THREE.MeshStandardMaterial({
+        color: 0x7dd3fc,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.45,
+        roughness: 0.2,
+        metalness: 0.2,
+        flatShading: true,
+      });
+      for (let i = -2; i <= 2; i++) {
+        const h = 0.55 - Math.abs(i) * 0.09;
+        const shard = new THREE.Mesh(new THREE.ConeGeometry(0.11, h, 5), cMat);
+        shard.position.set(i * 0.16, 0, 0);
+        shard.rotation.z = -i * 0.28;
+        g.add(shard);
+      }
+    } else if (prop.kind === 'root_cluster') {
+      // Earthy plant & tree roots snaking through the rich topsoil layer
+      const rootMat = new THREE.MeshStandardMaterial({
+        color: 0x4b3321,
+        roughness: 0.92,
+      });
+      for (let i = -1; i <= 1; i++) {
+        const root = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.025, 1.35, 6), rootMat);
+        root.position.set(i * 0.34, 0, 0);
+        root.rotation.z = i * 0.38;
+        g.add(root);
+      }
+    }
+
+    return g;
+  }
+
+  /** Builds the surface grass plateau, arched scientific research tent, and the happy waiting scientist! */
+  private buildSurfaceCampMesh(camp: SurfaceCampInfo): THREE.Group {
+    const g = new THREE.Group();
+    const { centerX, y, holeHalfWidth, tentHalfWidth, tentPeakY, scientistX } = camp;
+
+    // 1. Lush surface green grass turf caps on both sides of the borehole
+    const grassMat = new THREE.MeshStandardMaterial({
+      color: 0x4c8c4a,
+      roughness: 0.88,
+      flatShading: true,
+    });
+    const slabW = 34;
+    const leftGrass = new THREE.Mesh(new THREE.BoxGeometry(slabW, 0.42, 6.2), grassMat);
+    leftGrass.position.set(centerX - holeHalfWidth - slabW * 0.5, y - 0.18, -2.4);
+    g.add(leftGrass);
+
+    const rightGrass = new THREE.Mesh(new THREE.BoxGeometry(slabW, 0.42, 6.2), grassMat);
+    rightGrass.position.set(centerX + holeHalfWidth + slabW * 0.5, y - 0.18, -2.4);
+    g.add(rightGrass);
+
+    // Metallic safety collar framing the borehole rim
+    const collarMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      roughness: 0.4,
+      metalness: 0.5,
+    });
+    const leftRim = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.26, 2.2), collarMat);
+    leftRim.position.set(centerX - holeHalfWidth - 0.25, y + 0.05, -0.3);
+    g.add(leftRim);
+
+    const rightRim = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.26, 2.2), collarMat);
+    rightRim.position.set(centerX + holeHalfWidth + 0.25, y + 0.05, -0.3);
+    g.add(rightRim);
+
+    // 2. Scientific Expedition Research Tent (geodesic arched truss + insulated white/orange canopy!)
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.35,
+      metalness: 0.72,
+    });
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.55,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide,
+    });
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      roughness: 0.45,
+      metalness: 0.1,
+    });
+
+    const archHeight = tentPeakY - y;
+    const steps = 10;
+    const archPts: Vec2[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const a = Math.PI * (1 - t);
+      archPts.push({
+        x: centerX + Math.cos(a) * tentHalfWidth,
+        y: y + Math.sin(a) * archHeight,
+      });
+    }
+
+    // Front (z=0, exact attachable truss!) and back (z=-4.4) structural ribs + canopy panels between them
+    for (let i = 0; i < archPts.length - 1; i++) {
+      const a = archPts[i];
+      const b = archPts[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const segLen = Math.hypot(dx, dy);
+      const midX = (a.x + b.x) * 0.5;
+      const midY = (a.y + b.y) * 0.5;
+      const rotZ = Math.atan2(dy, dx);
+
+      // Front attachable steel truss beam at z = 0
+      const frontBeam = new THREE.Mesh(new THREE.BoxGeometry(segLen + 0.08, 0.22, 0.24), frameMat);
+      frontBeam.position.set(midX, midY, 0);
+      frontBeam.rotation.z = rotZ;
+      g.add(frontBeam);
+
+      // Rear steel truss rib
+      const backBeam = new THREE.Mesh(new THREE.BoxGeometry(segLen + 0.08, 0.22, 0.24), frameMat);
+      backBeam.position.set(midX, midY, -4.6);
+      backBeam.rotation.z = rotZ;
+      g.add(backBeam);
+
+      // Translucent insulated scientific canopy roof slab spanning front to back
+      const panel = new THREE.Mesh(
+        new THREE.BoxGeometry(segLen + 0.04, 0.09, 4.7),
+        i === 1 || i === steps - 2 ? stripeMat : canopyMat
+      );
+      panel.position.set(midX, midY + 0.1, -2.3);
+      panel.rotation.z = rotZ;
+      g.add(panel);
+    }
+
+    // Back wall translucent dome screen + interior expedition work lamp
+    const domeBackGeo = new THREE.CircleGeometry(1, 20, 0, Math.PI);
+    const domeBackMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+    });
+    const domeBack = new THREE.Mesh(domeBackGeo, domeBackMat);
+    domeBack.position.set(centerX, y, -4.65);
+    domeBack.scale.set(tentHalfWidth, archHeight, 1);
+    g.add(domeBack);
+
+    // Overhead glowing scientific LED work lamp bar in tent ceiling
+    const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.14, 0.35), lampMat);
+    lamp.position.set(centerX, tentPeakY - 0.28, -0.4);
+    g.add(lamp);
+
+    // Rooftop scientific telemetry dish / beacon
+    const beaconMast = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 1.3, 8), frameMat);
+    beaconMast.position.set(centerX, tentPeakY + 0.65, -0.5);
+    g.add(beaconMast);
+    const beaconBulb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.2, 12, 12),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+    );
+    beaconBulb.position.set(centerX, tentPeakY + 1.35, -0.5);
+    g.add(beaconBulb);
+
+    // Scientific equipment crate & sample case inside the tent on the left side
+    const crateMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.4 });
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.95, 1.1), crateMat);
+    crate.position.set(centerX - 6.2, y + 0.48, -1.2);
+    g.add(crate);
+
+    // 3. The Happy Scientist waiting inside the scientific tent to welcome GEO-07!
+    const sci = new THREE.Group();
+    sci.position.set(scientistX, y, -0.2);
+
+    const coatMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xfcd5b5, roughness: 0.6 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.8 });
+    const goggleMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.4,
+      roughness: 0.15,
+    });
+
+    // Legs
+    const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.1, 0.72, 8), pantsMat);
+    legL.position.set(-0.15, 0.36, 0);
+    sci.add(legL);
+    const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.1, 0.72, 8), pantsMat);
+    legR.position.set(0.15, 0.36, 0);
+    sci.add(legR);
+
+    // White scientific lab coat torso
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.96, 10), coatMat);
+    torso.position.y = 1.16;
+    sci.add(torso);
+
+    // Orange field collar stripe
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.29, 0.14, 10), stripeMat);
+    collar.position.y = 1.62;
+    sci.add(collar);
+
+    // Head + cheerful smile + lab goggles
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 14), skinMat);
+    head.position.y = 1.94;
+    sci.add(head);
+
+    const hair = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      hairMat
+    );
+    hair.position.set(0.02, 1.97, -0.02);
+    sci.add(hair);
+
+    const goggles = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.12, 0.12), goggleMat);
+    goggles.position.set(-0.14, 1.98, 0.16);
+    sci.add(goggles);
+
+    // Articulated waving arms
+    const buildArm = (xOff: number): THREE.Group => {
+      const armPivot = new THREE.Group();
+      armPivot.position.set(xOff, 1.52, 0);
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.08, 0.62, 8), coatMat);
+      sleeve.position.y = -0.28;
+      armPivot.add(sleeve);
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 8), skinMat);
+      hand.position.y = -0.6;
+      armPivot.add(hand);
+      return armPivot;
+    };
+
+    this.scientistLeftArm = buildArm(-0.36);
+    this.scientistRightArm = buildArm(0.36);
+    sci.add(this.scientistLeftArm, this.scientistRightArm);
+
+    this.scientistGroup = sci;
+    g.add(sci);
+
+    return g;
+  }
+
+  private updateScientistAnimation(
+    robot: RobotState,
+    phase: PlayPhase,
+    dt: number,
+    time: number
+  ): void {
+    if (!this.scientistGroup || !this.scientistLeftArm || !this.scientistRightArm || !this.surfaceCampInfo) {
+      return;
+    }
+
+    const baseY = this.surfaceCampInfo.y;
+    const isVictory = phase === 'VICTORY';
+    const isNear = robot.pos.y >= baseY - 14;
+
+    if (isVictory) {
+      // Happy scientist jumps for joy & walks excitedly toward GEO-07!
+      const hop = Math.abs(Math.sin(time * 8.5)) * 0.42;
+      this.scientistGroup.position.y = baseY + hop;
+      const targetX = Math.max(
+        this.surfaceCampInfo.centerX + this.surfaceCampInfo.holeHalfWidth + 0.9,
+        Math.min(this.surfaceCampInfo.scientistX, robot.pos.x + 1.4)
+      );
+      this.scientistGroup.position.x += (targetX - this.scientistGroup.position.x) * Math.min(1, dt * 2.5);
+      this.scientistLeftArm.rotation.z = -2.45 + Math.sin(time * 12) * 0.35;
+      this.scientistRightArm.rotation.z = 2.45 - Math.sin(time * 12) * 0.35;
+    } else if (isNear) {
+      // Excitedly waving GEO-07 up out of the borehole!
+      this.scientistGroup.position.y = baseY + Math.abs(Math.sin(time * 4.5)) * 0.1;
+      this.scientistLeftArm.rotation.z = -2.3 + Math.sin(time * 8.5) * 0.4;
+      this.scientistRightArm.rotation.z = 0.25;
+    } else {
+      this.scientistGroup.position.y = baseY;
+      this.scientistLeftArm.rotation.z = -0.18;
+      this.scientistRightArm.rotation.z = 0.18;
+    }
   }
 
   private roughenExtrudedFaces(geo: THREE.BufferGeometry, seed: number): void {
@@ -1109,10 +1638,10 @@ export class GameRenderer {
   }
 
   private buildAimVisuals(): {
-    rangeRing: THREE.LineLoop;
-    rangeRingMat: THREE.LineDashedMaterial;
-    targetPullRing: THREE.LineLoop;
-    targetPullRingMat: THREE.LineDashedMaterial;
+    boldDashMesh: THREE.InstancedMesh;
+    boldDashMat: THREE.MeshBasicMaterial;
+    lengthTickMesh: THREE.Mesh;
+    lengthTickMat: THREE.MeshBasicMaterial;
     aimLine: THREE.Line;
     aimLineMat: THREE.LineDashedMaterial;
     aimLineGeo: THREE.BufferGeometry;
@@ -1120,48 +1649,38 @@ export class GameRenderer {
     snapMarkerMat: THREE.MeshBasicMaterial;
     crosshairMat: THREE.MeshBasicMaterial;
   } {
-    // Unit-radius dashed circle showing the rope's final unstretched size around the active socket
-    const ringPts: THREE.Vector3[] = [];
-    const ringSteps = 72;
-    for (let i = 0; i < ringSteps; i++) {
-      const a = (i / ringSteps) * Math.PI * 2;
-      ringPts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0.22));
-    }
-    const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPts);
-    const rangeRingMat = new THREE.LineDashedMaterial({
-      color: COLORS.ACTIVE_LEG,
-      dashSize: 0.06,
-      gapSize: 0.045,
-      transparent: true,
-      opacity: 0.56,
-    });
-    const rangeRing = new THREE.LineLoop(ringGeo, rangeRingMat);
-    rangeRing.computeLineDistances();
-    this.aimGroup.add(rangeRing);
-
-    // Subtle equilibrium pull-back circle around the target anchor showing where the rope will pull the robot!
-    const targetRingGeo = new THREE.BufferGeometry().setFromPoints(ringPts);
-    const targetPullRingMat = new THREE.LineDashedMaterial({
+    // Bold glowing dashed bars representing the natural unstretched length of the next rope!
+    const dashGeo = new THREE.PlaneGeometry(1, 0.12);
+    const boldDashMat = new THREE.MeshBasicMaterial({
       color: COLORS.ACTIVE_LEG_BRIGHT,
-      dashSize: 0.05,
-      gapSize: 0.065,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.92,
     });
-    const targetPullRing = new THREE.LineLoop(targetRingGeo, targetPullRingMat);
-    targetPullRing.computeLineDistances();
-    targetPullRing.visible = false;
-    this.aimGroup.add(targetPullRing);
+    const boldDashMesh = new THREE.InstancedMesh(dashGeo, boldDashMat, this.boldDashCount);
+    boldDashMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    boldDashMesh.frustumCulled = false;
+    this.aimGroup.add(boldDashMesh);
 
-    // Dotted sightline from active socket to target
+    // Crisp perpendicular divider tick at exact naturalLength when stretching further
+    const lengthTickMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const lengthTickMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.34), lengthTickMat);
+    lengthTickMesh.position.z = 0.27;
+    lengthTickMesh.visible = false;
+    this.aimGroup.add(lengthTickMesh);
+
+    // Thin dashed line continuing from naturalLength out to the target/cursor!
     const aimLineGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0.24),
       new THREE.Vector3(1, 1, 0.24),
     ]);
     const aimLineMat = new THREE.LineDashedMaterial({
       color: COLORS.ACTIVE_LEG,
-      dashSize: 0.24,
-      gapSize: 0.18,
+      dashSize: 0.22,
+      gapSize: 0.22,
       transparent: true,
       opacity: 0.72,
     });
@@ -1206,7 +1725,6 @@ export class GameRenderer {
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.13, 0.175, 20), crosshairMat);
     this.crosshairGroup.add(ring);
 
-    // Subtle 'X' indicator inside crosshair when no rock is in range
     const xBarGeo = new THREE.PlaneGeometry(0.34, 0.055);
     const xMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
     const x1 = new THREE.Mesh(xBarGeo, xMat);
@@ -1221,10 +1739,10 @@ export class GameRenderer {
     this.aimGroup.add(this.crosshairGroup);
 
     return {
-      rangeRing,
-      rangeRingMat,
-      targetPullRing,
-      targetPullRingMat,
+      boldDashMesh,
+      boldDashMat,
+      lengthTickMesh,
+      lengthTickMat,
       aimLine,
       aimLineMat,
       aimLineGeo,
@@ -1407,18 +1925,15 @@ export class GameRenderer {
     const isSwinging = phase === 'SWINGING';
     const natLen = Math.max(1.0, aim.naturalLength);
 
-    // Primary tactical circle: shows exact FINAL unstretched length of this turn's elastic rope!
-    this.rangeRing.visible = true;
-    this.rangeRing.position.set(aim.origin.x, aim.origin.y, 0);
-    this.rangeRing.scale.setScalar(natLen);
-    this.rangeRing.rotation.z = time * (isSwinging ? 0.28 : 0.12);
-    this.rangeRingMat.color.setHex(COLORS.ACTIVE_LEG);
-    this.rangeRingMat.dashSize = 0.34 / natLen;
-    this.rangeRingMat.gapSize = 0.24 / natLen;
-    this.rangeRingMat.opacity = isSwinging ? 0.65 : 0.48;
+    const dx = aim.hitPoint.x - aim.origin.x;
+    const dy = aim.hitPoint.y - aim.origin.y;
+    const totalDist = Math.max(0.05, Math.hypot(dx, dy));
+    const ux = dx / totalDist;
+    const uy = dy / totalDist;
+    const angle = Math.atan2(uy, ux);
 
-    // Color-code aim sightline by predicted remaining rope health after elastic launch stretch
-    const sightColor = aim.willSnapInstantly
+    // Color-code thin stretch tail by predicted remaining rope health
+    const tailColor = aim.willSnapInstantly
       ? COLORS.DANGER_ROPE
       : aim.predictedHealth < 30
         ? COLORS.DANGER_ROPE
@@ -1426,45 +1941,73 @@ export class GameRenderer {
           ? COLORS.WARN_ROPE
           : COLORS.ACTIVE_LEG_BRIGHT;
 
-    // Secondary subtle ghost circle centered on the rock target showing where the rope will pull you back to!
-    const showPullRing = aim.hasValidHit && aim.distance > natLen + 0.25;
-    this.targetPullRing.visible = showPullRing;
-    if (showPullRing) {
-      this.targetPullRing.position.set(aim.hitPoint.x, aim.hitPoint.y, 0);
-      this.targetPullRing.scale.setScalar(natLen);
-      this.targetPullRing.rotation.z = -time * 0.1;
-      this.targetPullRingMat.color.setHex(sightColor);
-      this.targetPullRingMat.dashSize = 0.26 / natLen;
-      this.targetPullRingMat.gapSize = 0.32 / natLen;
-      this.targetPullRingMat.opacity = isSwinging ? 0.34 : 0.24;
+    // 1. BOLD dashed segment: exact length of this turn's natural rope (0 -> min(totalDist, natLen))
+    const boldSpan = Math.min(totalDist, natLen);
+    const dashStep = 0.44;
+    const dashLen = 0.27;
+    let instanceIdx = 0;
+
+    this.boldDashMat.color.setHex(COLORS.ACTIVE_LEG_BRIGHT);
+    this.boldDashMat.opacity = isSwinging ? 0.96 : 0.85;
+
+    for (let d = 0.22; d < boldSpan - 0.05 && instanceIdx < this.boldDashCount; d += dashStep) {
+      const segL = Math.min(dashLen, boldSpan - d);
+      if (segL < 0.05) break;
+      const mid = d + segL * 0.5;
+      this.dummyObj.position.set(aim.origin.x + ux * mid, aim.origin.y + uy * mid, 0.26);
+      this.dummyObj.rotation.set(0, 0, angle);
+      this.dummyObj.scale.set(segL, isSwinging ? 1.18 : 1.0, 1);
+      this.dummyObj.updateMatrix();
+      this.boldDashMesh.setMatrixAt(instanceIdx++, this.dummyObj.matrix);
     }
 
-    this.aimLine.visible = true;
-    const linePos = this.aimLineGeo.attributes.position as THREE.BufferAttribute;
-    linePos.setXYZ(0, aim.origin.x, aim.origin.y, 0.24);
-    linePos.setXYZ(1, aim.hitPoint.x, aim.hitPoint.y, 0.24);
-    linePos.needsUpdate = true;
-    this.aimLine.computeLineDistances();
+    // Hide unused bold dash instances
+    for (let i = instanceIdx; i < this.boldDashCount; i++) {
+      this.dummyObj.position.set(0, -9999, 0);
+      this.dummyObj.scale.setScalar(0.0001);
+      this.dummyObj.updateMatrix();
+      this.boldDashMesh.setMatrixAt(i, this.dummyObj.matrix);
+    }
+    this.boldDashMesh.instanceMatrix.needsUpdate = true;
 
-    this.aimLineMat.color.setHex(sightColor);
-    this.aimLineMat.opacity = aim.willSnapInstantly ? 0.48 : isSwinging ? 0.9 : 0.68;
+    // 2. Crisp divider tick + THIN dashed line from naturalLength out to target hitPoint (or cursor!)
+    const hasStretchTail = totalDist > natLen + 0.08;
+    this.lengthTickMesh.visible = hasStretchTail;
+    this.aimLine.visible = hasStretchTail;
 
-    // Snap target diamond on rock
+    if (hasStretchTail) {
+      const splitX = aim.origin.x + ux * natLen;
+      const splitY = aim.origin.y + uy * natLen;
+      this.lengthTickMesh.position.set(splitX, splitY, 0.27);
+      this.lengthTickMesh.rotation.z = angle;
+      this.lengthTickMat.color.setHex(tailColor);
+
+      const linePos = this.aimLineGeo.attributes.position as THREE.BufferAttribute;
+      linePos.setXYZ(0, splitX, splitY, 0.24);
+      linePos.setXYZ(1, aim.hitPoint.x, aim.hitPoint.y, 0.24);
+      linePos.needsUpdate = true;
+      this.aimLine.computeLineDistances();
+
+      this.aimLineMat.color.setHex(tailColor);
+      this.aimLineMat.opacity = aim.willSnapInstantly ? 0.55 : isSwinging ? 0.85 : 0.65;
+    }
+
+    // 3. Snap target diamond on rock
     this.snapMarker.visible = aim.hasValidHit;
     if (aim.hasValidHit) {
       this.snapMarker.position.set(aim.hitPoint.x, aim.hitPoint.y, 0.28);
       const s = 1.0 + Math.sin(time * 10) * 0.15;
       this.snapMarker.scale.setScalar(s);
       this.snapMarker.rotation.z = time * 1.8;
-      this.snapMarkerMat.color.setHex(sightColor);
+      this.snapMarkerMat.color.setHex(tailColor);
     }
 
-    // Crosshair at cursor/touch
+    // 4. Crosshair at cursor/touch
     this.crosshairGroup.visible = true;
     this.crosshairGroup.position.set(aim.crosshair.x, aim.crosshair.y, 0.32);
     this.crosshairGroup.rotation.z = isSwinging ? Math.sin(time * 9) * 0.18 : 0;
     this.crosshairGroup.scale.setScalar(isSwinging ? 1.15 : 1.0);
-    this.crosshairMat.color.setHex(sightColor);
+    this.crosshairMat.color.setHex(tailColor);
     this.crosshairXGroup.visible = aim.willSnapInstantly;
   }
 

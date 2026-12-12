@@ -671,6 +671,35 @@ body,
   color: var(--gold);
 }
 
+.badge-fuel {
+  background: rgba(52, 211, 153, 0.18);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: var(--fuel);
+}
+
+.victory-card {
+  border-color: rgba(52, 211, 153, 0.4);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58), 0 0 42px rgba(52, 211, 153, 0.2);
+}
+
+.victory-title {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  background: linear-gradient(135deg, #ffffff 10%, #34d399 55%, #38bdf8 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.score-grid-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.score-grid-3 .score-num {
+  font-size: 21px;
+}
+
 .title {
   margin: 0;
   font-size: 40px;

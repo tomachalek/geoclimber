@@ -1,5 +1,31 @@
 import { BIOMES, PHYSICS } from './constants';
-import type { BatteryCell, RockChunk, RockSegment, SpikeTip, Vec2 } from './types';
+import type {
+  BatteryCell,
+  FossilProp,
+  RockChunk,
+  RockSegment,
+  SpikeTip,
+  StrataLayer,
+  SurfaceCampInfo,
+  Vec2,
+} from './types';
+
+export function getStrataForY(y: number, surfaceY: number): StrataLayer {
+  const frac = y / Math.max(1, surfaceY);
+  if (frac < 0.3) return 'bedrock';
+  if (frac < 0.62) return 'sediment';
+  if (frac < 0.84) return 'gravel';
+  return 'soil';
+}
+
+export function getStrataLabel(y: number, surfaceY: number): string {
+  if (y >= surfaceY - 1.5) return 'Surface Research Tent';
+  const layer = getStrataForY(y, surfaceY);
+  if (layer === 'bedrock') return 'Deep Basalt Bedrock';
+  if (layer === 'sediment') return 'Fossil Limestone';
+  if (layer === 'gravel') return 'Gravel Conglomerate';
+  return 'Rich Topsoil';
+}
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -50,21 +76,49 @@ export class WorldGenerator {
   private macroCenterX = 0;
   private batteriesPerChunk = 2;
   private nextBatteryId = 1;
+  private surfaceY = 95;
+  private surfaceCamp: SurfaceCampInfo | null = null;
 
-  constructor(seed = Date.now(), batteriesPerChunk = 2) {
+  constructor(seed = Date.now(), batteriesPerChunk = 2, surfaceY = 95) {
     this.seed = seed >>> 0;
     this.batteriesPerChunk = batteriesPerChunk;
+    this.surfaceY = surfaceY;
     this.initSpine();
   }
 
-  public reset(seed = Date.now(), batteriesPerChunk = this.batteriesPerChunk): void {
+  public reset(
+    seed = Date.now(),
+    batteriesPerChunk = this.batteriesPerChunk,
+    surfaceY = this.surfaceY
+  ): void {
     this.seed = seed >>> 0;
     this.batteriesPerChunk = batteriesPerChunk;
+    this.surfaceY = surfaceY;
     this.chunks.clear();
     this.lastLeftTop = null;
     this.lastRightTop = null;
     this.nextBatteryId = 1;
+    this.surfaceCamp = null;
     this.initSpine();
+  }
+
+  public getSurfaceY(): number {
+    return this.surfaceY;
+  }
+
+  public getSurfaceCamp(): SurfaceCampInfo {
+    if (!this.surfaceCamp) {
+      const centerX = this.sampleSpine(this.surfaceY).x;
+      this.surfaceCamp = {
+        y: this.surfaceY,
+        centerX,
+        holeHalfWidth: 3.8,
+        tentHalfWidth: 9.4,
+        tentPeakY: this.surfaceY + 7.2,
+        scientistX: centerX + 5.7,
+      };
+    }
+    return this.surfaceCamp;
   }
 
   private initSpine(): void {
@@ -179,20 +233,41 @@ export class WorldGenerator {
     const yEnd = yStart + h;
     const rng = mulberry32(this.seed ^ Math.imul(chunkIdx + 1013, 0x9e3779b1));
 
-    this.ensureSpineToY(yEnd + 10);
+    // Above the surface -> open sunlit sky (no rock walls)
+    if (yStart >= this.surfaceY) {
+      return {
+        id: chunkIdx,
+        yStart,
+        yEnd,
+        leftPoints: [],
+        rightPoints: [],
+        islands: [],
+        segments: [],
+        spikeTips: [],
+        batteries: [],
+        fossils: [],
+        biomeIndex: 0,
+        isSurfaceChunk: false,
+      };
+    }
+
+    const isSurfaceChunk = yStart < this.surfaceY && yEnd >= this.surfaceY;
+    const effectiveTopY = isSurfaceChunk ? this.surfaceY : yEnd;
+
+    this.ensureSpineToY(effectiveTopY + 10);
 
     const prevChunk = this.chunks.get(chunkIdx - 1);
     const leftPoints: Vec2[] = [];
     const rightPoints: Vec2[] = [];
 
     const s0 = this.sampleSpine(yStart);
-    const startLeft: Vec2 = prevChunk
+    const startLeft: Vec2 = prevChunk && prevChunk.leftPoints.length > 0
       ? { ...prevChunk.leftPoints[prevChunk.leftPoints.length - 1] }
       : this.lastLeftTop && Math.abs(this.lastLeftTop.y - yStart) < 0.01
         ? { ...this.lastLeftTop }
         : { x: s0.x - s0.halfGap, y: yStart };
 
-    const startRight: Vec2 = prevChunk
+    const startRight: Vec2 = prevChunk && prevChunk.rightPoints.length > 0
       ? { ...prevChunk.rightPoints[prevChunk.rightPoints.length - 1] }
       : this.lastRightTop && Math.abs(this.lastRightTop.y - yStart) < 0.01
         ? { ...this.lastRightTop }
@@ -201,20 +276,33 @@ export class WorldGenerator {
     leftPoints.push(startLeft);
     rightPoints.push(startRight);
 
-    // Build deeply indented, jagged mountain-chain silhouettes on both sides
-    this.buildMountainWall(leftPoints, -1, yStart, yEnd, chunkIdx, rng);
-    this.buildMountainWall(rightPoints, 1, yStart, yEnd, chunkIdx, rng);
+    // Build deeply indented, jagged mountain-chain silhouettes on both sides up to effectiveTopY
+    this.buildMountainWall(leftPoints, -1, yStart, effectiveTopY, chunkIdx, isSurfaceChunk, rng);
+    this.buildMountainWall(rightPoints, 1, yStart, effectiveTopY, chunkIdx, isSurfaceChunk, rng);
 
     // Enforce true 2D navigable clearance while allowing opposing peaks to overlap in X!
     this.enforce2DClearance(leftPoints, rightPoints, 3.0);
 
+    // On the surface chunk, cleanly flare the top borehole rim to match the scientific tent opening!
+    if (isSurfaceChunk) {
+      const camp = this.getSurfaceCamp();
+      leftPoints[leftPoints.length - 1] = {
+        x: camp.centerX - camp.holeHalfWidth,
+        y: camp.y,
+      };
+      rightPoints[rightPoints.length - 1] = {
+        x: camp.centerX + camp.holeHalfWidth,
+        y: camp.y,
+      };
+    }
+
     this.lastLeftTop = leftPoints[leftPoints.length - 1];
     this.lastRightTop = rightPoints[rightPoints.length - 1];
 
-    // Occasional jagged floating crystal-rock islands in wide valleys above y = 20
+    // Occasional jagged floating rock islands below the surface chamber
     const islands: Vec2[][] = [];
-    if (chunkIdx >= 1 && rng() < 0.58) {
-      const island = this.tryBuildIsland(yStart, yEnd, leftPoints, rightPoints, rng);
+    if (chunkIdx >= 1 && !isSurfaceChunk && rng() < 0.55) {
+      const island = this.tryBuildIsland(yStart, effectiveTopY, leftPoints, rightPoints, rng);
       if (island) islands.push(island);
     }
 
@@ -228,25 +316,143 @@ export class WorldGenerator {
       this.extractIslandGeometry(poly, segments, spikeTips);
     }
 
+    // Add attachable surface ground platforms & scientific research tent arched ceiling!
+    if (isSurfaceChunk) {
+      this.appendSurfaceTentSegments(segments);
+    }
+
     const batteries =
       chunkIdx >= 0
-        ? this.spawnBatteryCells(yStart, yEnd, leftPoints, rightPoints, segments, rng)
+        ? this.spawnBatteryCells(yStart, effectiveTopY, leftPoints, rightPoints, segments, rng)
         : [];
 
+    const fossils = this.spawnFossils(yStart, effectiveTopY, leftPoints, rightPoints, rng);
     const biomeIndex = Math.max(0, Math.floor(Math.max(0, yStart) / 36)) % BIOMES.length;
 
     return {
       id: chunkIdx,
       yStart,
-      yEnd,
+      yEnd: effectiveTopY,
       leftPoints,
       rightPoints,
       islands,
       segments,
       spikeTips,
       batteries,
+      fossils,
       biomeIndex,
+      isSurfaceChunk,
     };
+  }
+
+  /**
+   * Builds real physics-attachable ground platforms and arched scientific tent ceiling ribs
+   * so GEO-07 can shoot its final ropes onto the tent ceiling and pull itself out onto the surface!
+   */
+  private appendSurfaceTentSegments(segments: RockSegment[]): void {
+    const camp = this.getSurfaceCamp();
+    const { centerX, y, holeHalfWidth, tentHalfWidth, tentPeakY } = camp;
+
+    // Flat ground platforms on left & right of borehole opening
+    segments.push({
+      ax: centerX - tentHalfWidth - 18,
+      ay: y,
+      bx: centerX - holeHalfWidth,
+      by: y,
+      nx: 0,
+      ny: 1,
+      isSpikeEdge: false,
+    });
+    segments.push({
+      ax: centerX + holeHalfWidth,
+      ay: y,
+      bx: centerX + tentHalfWidth + 18,
+      by: y,
+      nx: 0,
+      ny: 1,
+      isSpikeEdge: false,
+    });
+
+    // Geodesic scientific tent arched roof panels (attachable overhead truss ceiling!)
+    const archPts: Vec2[] = [];
+    const steps = 10;
+    const archHeight = tentPeakY - y;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const angle = Math.PI * (1 - t); // PI (left base) -> 0 (right base)
+      archPts.push({
+        x: centerX + Math.cos(angle) * tentHalfWidth,
+        y: y + Math.sin(angle) * archHeight,
+      });
+    }
+    for (let i = 0; i < archPts.length - 1; i++) {
+      const a = archPts[i];
+      const b = archPts[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      // Inward-downward normal pointing into the tent interior
+      segments.push({
+        ax: a.x,
+        ay: a.y,
+        bx: b.x,
+        by: b.y,
+        nx: dy / len,
+        ny: -dx / len,
+        isSpikeEdge: false,
+      });
+    }
+  }
+
+  /** Places embedded dinosaur skeletons, skulls, ammonites, gravel pebbles, and roots inside the solid rock walls */
+  private spawnFossils(
+    yStart: number,
+    yEnd: number,
+    leftPts: Vec2[],
+    rightPts: Vec2[],
+    rng: () => number
+  ): FossilProp[] {
+    const fossils: FossilProp[] = [];
+    if (yEnd - yStart < 4 || leftPts.length < 2 || rightPts.length < 2) return fossils;
+
+    const count = Math.max(2, Math.round((yEnd - yStart) / 4.2));
+    const stepY = (yEnd - yStart - 2.2) / count;
+
+    for (let i = 0; i < count; i++) {
+      const y = yStart + 1.1 + i * stepY + rng() * Math.max(0.5, stepY * 0.65);
+      if (y > this.surfaceY - 1.1) continue;
+
+      const side: -1 | 1 = (i % 2 === 0 ? -1 : 1) * (rng() < 0.25 ? -1 : 1) as -1 | 1;
+      const wallX = side === -1 ? this.sampleWallXAtY(leftPts, y) : this.sampleWallXAtY(rightPts, y);
+      // Embed safely inside the solid rock mass (2.1..4.8 units behind the cliff edge!)
+      const depthIntoWall = 2.15 + rng() * 2.7;
+      const x = wallX + side * depthIntoWall;
+
+      const layer = getStrataForY(y, this.surfaceY);
+      let kind: FossilProp['kind'];
+      const r = rng();
+
+      if (layer === 'bedrock') {
+        kind = r < 0.62 ? 'crystal_vein' : r < 0.85 ? 'ammonite' : 'dino_skull';
+      } else if (layer === 'sediment') {
+        kind = r < 0.42 ? 'dino_skeleton' : r < 0.72 ? 'dino_skull' : 'ammonite';
+      } else if (layer === 'gravel') {
+        kind = r < 0.58 ? 'pebble_cluster' : r < 0.8 ? 'ammonite' : 'dino_skull';
+      } else {
+        kind = r < 0.62 ? 'root_cluster' : 'pebble_cluster';
+      }
+
+      fossils.push({
+        kind,
+        x,
+        y,
+        scale: 0.85 + rng() * 0.48,
+        rotation: (rng() - 0.5) * 0.55,
+        flipX: side === 1,
+      });
+    }
+
+    return fossils;
   }
 
   private spawnBatteryCells(
@@ -312,6 +518,7 @@ export class WorldGenerator {
     yStart: number,
     yEnd: number,
     chunkIdx: number,
+    isSurfaceChunk: boolean,
     rng: () => number
   ): void {
     let y = yStart + 0.65 + rng() * 0.55;
@@ -341,8 +548,9 @@ export class WorldGenerator {
 
     const difficulty = Math.min(1, Math.max(0, yStart / 110));
 
-    // Keep the top of chunk -1 (right below spawn) open so the first swing never snags immediately
-    const effectiveYEnd = chunkIdx === -1 ? yEnd - 3.6 : yEnd - 1.25;
+    // Keep the top of chunk -1 (right below spawn) open, and flare gently into the borehole on the surface chunk
+    const effectiveYEnd =
+      chunkIdx === -1 ? yEnd - 3.6 : isSurfaceChunk ? yEnd - 2.6 : yEnd - 1.25;
 
     // Generate organic mountain-chain ridges, deep recessed bays, and staggered jutting spurs
     while (y < effectiveYEnd) {
