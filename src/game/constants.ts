@@ -34,12 +34,12 @@ export const PHYSICS = {
   /** Non-linear exponent for initial stretch damage on launch */
   STRETCH_DAMAGE_EXPONENT: 1.65,
   /** Dynamic stretch fatigue while actively stretching outward past natural length */
-  DYNAMIC_STRETCH_FATIGUE: 22.0,
+  DYNAMIC_STRETCH_FATIGUE: 15.4,
   /** Discrete wear per heavy stretch-bounce cycle */
-  STRETCH_CYCLE_PENALTY: 12.0,
+  STRETCH_CYCLE_PENALTY: 8.4,
   /** Health lost per second when middle of rope rubs against rock */
-  ROPE_ABRADE_HEALTH_BASE: 15.0,
-  ROPE_ABRADE_HEALTH_SPEED: 4.2,
+  ROPE_ABRADE_HEALTH_BASE: 10.5,
+  ROPE_ABRADE_HEALTH_SPEED: 2.94,
 
   // Body damping
   LINEAR_DRAG: 0.2,
@@ -57,9 +57,9 @@ export const PHYSICS = {
   /** Motor tension ceiling where the DC winch strains/slows down (e.g. near 180-deg tug-of-war!) */
   WINCH_STALL_TENSION: 56.0,
   /** Rope durability wear per second from winching at low load */
-  WINCH_BASE_ROPE_WEAR: 4.5,
+  WINCH_BASE_ROPE_WEAR: 3.15,
   /** Extra rope durability wear per second under heavy motor stall tension */
-  WINCH_STRAIN_ROPE_WEAR: 26.0,
+  WINCH_STRAIN_ROPE_WEAR: 18.2,
 
   // Shooting timing
   SHOOT_DURATION: 0.08,
@@ -68,7 +68,7 @@ export const PHYSICS = {
   ROCK_RESTITUTION: 0.34,
   ROCK_FRICTION: 0.82,
   WALL_DAMAGE_MIN_SPEED: 2.6,
-  WALL_DAMAGE_SCALE: 4.4,
+  WALL_DAMAGE_SCALE: 3.08,
   DAMAGE_COOLDOWN: 0.24,
   MAX_HULL: 100,
 
@@ -84,7 +84,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     label: 'CADET',
     subtitle: '70m climb • durable elastic',
     targetHeight: 70,
-    maxExcessRatio: 2.25,
+    maxExcessRatio: 2.79,
     fatigueMult: 0.72,
     batteryBurnRate: 18,
     batteriesPerChunk: 2,
@@ -94,7 +94,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     label: 'GEOLOGIST',
     subtitle: '95m climb • balanced',
     targetHeight: 95,
-    maxExcessRatio: 1.85,
+    maxExcessRatio: 2.29,
     fatigueMult: 1.0,
     batteryBurnRate: 24,
     batteriesPerChunk: 2,
@@ -104,7 +104,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     label: 'ABYSSAL',
     subtitle: '125m climb • brittle elastic',
     targetHeight: 125,
-    maxExcessRatio: 1.5,
+    maxExcessRatio: 1.86,
     fatigueMult: 1.35,
     batteryBurnRate: 31,
     batteriesPerChunk: 1,

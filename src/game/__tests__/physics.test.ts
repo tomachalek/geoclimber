@@ -188,7 +188,7 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
     for (let i = 0; i < 90; i++) {
       stepPhysics(dropBot, dropThreads, [], PHYSICS.FIXED_DT, false, 24, true, 1.0, 1.85);
     }
-    expect(dropThreads.R.health).toBeLessThan(95);
+    expect(dropThreads.R.health).toBeLessThan(97);
 
     // 3. Rubbing across a rock obstacle degrades health until snap!
     const obstacleChunk = {
