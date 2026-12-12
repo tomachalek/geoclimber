@@ -4,10 +4,14 @@
   --panel-border: rgba(255, 255, 255, 0.13);
   --text: #f3f6fc;
   --muted: #9aa7bd;
-  --pink: #ff4db8;
-  --pink-bright: #ff85d0;
+  --left-blue: #38bdf8;
+  --left-blue-bright: #7dd3fc;
+  --right-green: #22d37a;
+  --right-green-bright: #6ee7a8;
+  --pink: #38bdf8;
+  --pink-bright: #7dd3fc;
   --cyan: #38bdf8;
-  --fuel: #34d399;
+  --fuel: #fbbf24;
   --crimson: #f43f5e;
   --gold: #fbbf24;
   --font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -57,8 +61,12 @@ body,
   display: none !important;
 }
 
-.pink-text {
-  color: var(--pink-bright);
+.blue-text {
+  color: var(--left-blue-bright);
+}
+
+.green-text {
+  color: var(--right-green-bright);
 }
 
 .fuel-text {
@@ -114,16 +122,28 @@ body,
   line-height: 1;
 }
 
-.rope-ring-meter.active-leg .ring-arc {
-  stroke: var(--pink);
+.rope-ring-meter.leg-left .ring-arc {
+  stroke: var(--left-blue);
 }
 
-.rope-ring-meter.active-leg .ring-text {
-  color: #ffe4f4;
+.rope-ring-meter.leg-left .ring-text {
+  color: #bae6fd;
 }
 
-.rope-ring-meter.active-leg {
-  box-shadow: 0 0 14px rgba(255, 77, 184, 0.42);
+.rope-ring-meter.leg-left.active-leg {
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.52);
+}
+
+.rope-ring-meter.leg-right .ring-arc {
+  stroke: var(--right-green);
+}
+
+.rope-ring-meter.leg-right .ring-text {
+  color: #bbf7d0;
+}
+
+.rope-ring-meter.leg-right.active-leg {
+  box-shadow: 0 0 14px rgba(34, 211, 122, 0.52);
 }
 
 .rope-ring-meter.warn .ring-arc {
@@ -174,14 +194,19 @@ body,
   padding: 2px 7px;
   border-radius: 8px;
   background: rgba(12, 17, 29, 0.85);
-  border: 1px solid rgba(255, 77, 184, 0.65);
-  color: #fce7f3;
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
   font-size: 11px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   z-index: 16;
   white-space: nowrap;
+}
+
+.aim-ttl-badge.leg-right {
+  border-color: rgba(34, 211, 122, 0.72);
+  color: #dcfce7;
 }
 
 .aim-ttl-badge.warn {
@@ -267,9 +292,9 @@ body,
 }
 
 .turn-pill {
-  background: rgba(34, 14, 34, 0.86);
-  border: 1.5px solid var(--pink);
-  color: #ffe4f4;
+  background: rgba(12, 26, 40, 0.88);
+  border: 1.5px solid var(--left-blue);
+  color: #e0f2fe;
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   border-radius: 999px;
@@ -280,22 +305,33 @@ body,
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
-  transition: transform 0.15s ease, box-shadow 0.2s ease, border-color 0.2s ease;
-  box-shadow: 0 0 22px rgba(255, 77, 184, 0.35);
+  transition: transform 0.15s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.35);
+}
+
+.turn-pill.leg-right {
+  background: rgba(10, 34, 24, 0.88);
+  border-color: var(--right-green);
+  color: #dcfce7;
+  box-shadow: 0 0 22px rgba(34, 211, 122, 0.35);
 }
 
 .turn-pill.swinging {
   transform: scale(1.06);
-  box-shadow: 0 0 28px rgba(255, 77, 184, 0.55);
 }
 
 .turn-dot {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--pink);
-  box-shadow: 0 0 12px var(--pink);
+  background: var(--left-blue);
+  box-shadow: 0 0 12px var(--left-blue);
   animation: pinkPulse 1.1s ease-in-out infinite;
+}
+
+.turn-pill.leg-right .turn-dot {
+  background: var(--right-green);
+  box-shadow: 0 0 12px var(--right-green);
 }
 
 @keyframes pinkPulse {
@@ -705,7 +741,7 @@ body,
   font-size: 40px;
   font-weight: 900;
   letter-spacing: 0.1em;
-  background: linear-gradient(135deg, #ffffff 10%, #ff6ec7 55%, #38bdf8 100%);
+  background: linear-gradient(135deg, #ffffff 10%, #38bdf8 52%, #22d37a 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
@@ -741,7 +777,7 @@ body,
 
 .difficulty-picker {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
 }
 
@@ -865,9 +901,9 @@ body,
   font-weight: 800;
   letter-spacing: 0.1em;
   color: #0b0e18;
-  background: linear-gradient(135deg, #ff62c0, #f9a8d4 52%, #38bdf8);
+  background: linear-gradient(135deg, #38bdf8, #6ee7a8 58%, #22d37a);
   cursor: pointer;
-  box-shadow: 0 10px 28px rgba(255, 77, 184, 0.34);
+  box-shadow: 0 10px 28px rgba(56, 189, 248, 0.34);
   transition: transform 0.12s ease, filter 0.15s ease;
 }
 

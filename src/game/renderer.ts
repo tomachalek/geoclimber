@@ -37,13 +37,13 @@ class ElasticThreadMesh {
   private readonly segments = 20;
   private readonly radialSegments = 6;
   private readonly positions: Float32Array;
-  private readonly activeColor = new THREE.Color(COLORS.ACTIVE_LEG);
-  private readonly supportColor = new THREE.Color(COLORS.SUPPORT_LEG);
+  private readonly baseColor: THREE.Color;
   private readonly warnColor = new THREE.Color(COLORS.WARN_ROPE);
   private readonly dangerColor = new THREE.Color(COLORS.DANGER_ROPE);
   private readonly workColor = new THREE.Color();
 
-  constructor() {
+  constructor(colorHex: number) {
+    this.baseColor = new THREE.Color(colorHex);
     const ringVerts = this.radialSegments;
     const vertCount = (this.segments + 1) * ringVerts;
     this.positions = new Float32Array(vertCount * 3);
@@ -66,8 +66,8 @@ class ElasticThreadMesh {
 
     this.tubeMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      emissive: COLORS.SUPPORT_LEG,
-      emissiveIntensity: 0.75,
+      emissive: colorHex,
+      emissiveIntensity: 0.85,
       roughness: 0.25,
       metalness: 0.1,
     });
@@ -81,8 +81,8 @@ class ElasticThreadMesh {
     padGeo.rotateZ(Math.PI / 2);
     this.anchorPadMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      emissive: COLORS.SUPPORT_LEG,
-      emissiveIntensity: 1.1,
+      emissive: colorHex,
+      emissiveIntensity: 1.15,
       roughness: 0.2,
     });
     this.anchorPad = new THREE.Mesh(padGeo, this.anchorPadMat);
@@ -144,27 +144,28 @@ class ElasticThreadMesh {
       glow = 1.65;
     }
 
-    // Color shifts smoothly with rope health: pink/cyan -> amber (< 55%) -> pulsing crimson (< 25% or abrading)
-    this.workColor.copy(isActive ? this.activeColor : this.supportColor);
+    // Each rope keeps its own distinctive Blue (Left) or Green (Right) color!
+    // Active leg pulses slightly brighter; low health or abrasion blends toward warning amber/crimson.
+    this.workColor.copy(this.baseColor);
     if (thread.status === 'ATTACHED') {
       if (thread.health < 25) {
         const flash = 0.5 + 0.5 * Math.sin(time * 24);
         this.workColor.lerp(this.dangerColor, 0.72 + flash * 0.28);
         glow = 1.3 + flash * 0.95;
-      } else if (thread.health < 55 || thread.isAbrading) {
-        const flicker = thread.isAbrading ? 0.5 + 0.5 * Math.sin(time * 28) : 0.35;
+      } else if (thread.health < 45 || thread.isAbrading) {
+        const flicker = thread.isAbrading ? 0.5 + 0.5 * Math.sin(time * 28) : 0.25;
         this.workColor.lerp(
           thread.isAbrading ? this.dangerColor : this.warnColor,
-          0.5 + flicker * 0.35
+          0.45 + flicker * 0.35
         );
-        glow = 1.1 + flicker * 0.7;
+        glow = 1.1 + flicker * 0.65;
       }
     }
 
     this.tubeMat.emissiveIntensity = glow;
     this.tubeMat.emissive.copy(this.workColor);
     this.anchorPadMat.emissive.copy(this.workColor);
-    this.anchorPadMat.emissiveIntensity = isActive || thread.health < 45 ? 1.55 : 0.9;
+    this.anchorPadMat.emissiveIntensity = isActive || thread.health < 45 ? 1.55 : 0.95;
 
     // Build curved spine points & extrude 3D tube rings
     const ringVerts = this.radialSegments;
@@ -252,6 +253,7 @@ export class GameRenderer {
   private readonly leftPodRingMat: THREE.MeshStandardMaterial;
   private readonly rightPodRingMat: THREE.MeshStandardMaterial;
   private readonly activeHalo: THREE.Mesh;
+  private readonly activeHaloMat: THREE.MeshBasicMaterial;
   private readonly antennaGroup = new THREE.Group();
   private readonly antennaTipMat: THREE.MeshStandardMaterial;
   private readonly leftEyeGroup = new THREE.Group();
@@ -356,14 +358,15 @@ export class GameRenderer {
     this.leftPodRingMat = robotMats.leftRingMat;
     this.rightPodRingMat = robotMats.rightRingMat;
     this.activeHalo = robotMats.activeHalo;
+    this.activeHaloMat = robotMats.activeHaloMat;
     this.antennaTipMat = robotMats.antennaTipMat;
     this.bioCoreMesh = robotMats.bioCoreMesh;
     this.scene.add(this.robotGroup);
 
-    // Elastic threads (color dynamically switches so active leg is vivid pink!)
+    // Elastic threads: Left = Sky Blue, Right = Emerald Green!
     this.threadMeshes = {
-      L: new ElasticThreadMesh(),
-      R: new ElasticThreadMesh(),
+      L: new ElasticThreadMesh(COLORS.LEFT_LEG),
+      R: new ElasticThreadMesh(COLORS.RIGHT_LEG),
     };
     this.scene.add(this.threadMeshes.L.group);
     this.scene.add(this.threadMeshes.R.group);
@@ -747,8 +750,8 @@ export class GameRenderer {
       bGroup.rotation.y = time * 1.5 + bPhase;
     }
 
-    // 6. Update crosshair, snap limit ring, and predicted-TTL aim sightline
-    this.updateAimVisuals(phase, aim, time);
+    // 6. Update crosshair and bold+thin aim line colored to match the active leg!
+    this.updateAimVisuals(activeLeg, phase, aim, time);
 
     // 6. Update particles & ambient floating dust
     this.updateParticles(dt);
@@ -817,6 +820,7 @@ export class GameRenderer {
     leftRingMat: THREE.MeshStandardMaterial;
     rightRingMat: THREE.MeshStandardMaterial;
     activeHalo: THREE.Mesh;
+    activeHaloMat: THREE.MeshBasicMaterial;
     antennaTipMat: THREE.MeshStandardMaterial;
     bioCoreMesh: THREE.Mesh;
   } {
@@ -927,7 +931,7 @@ export class GameRenderer {
 
     const antennaTipMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      emissive: COLORS.ACTIVE_LEG,
+      emissive: COLORS.LEFT_LEG,
       emissiveIntensity: 1.6,
       roughness: 0.15,
     });
@@ -1002,8 +1006,8 @@ export class GameRenderer {
 
     const leftRingMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      emissive: COLORS.ACTIVE_LEG,
-      emissiveIntensity: 1.6,
+      emissive: COLORS.LEFT_LEG,
+      emissiveIntensity: 1.5,
       roughness: 0.2,
     });
     const leftRing = new THREE.Mesh(ringGeo, leftRingMat);
@@ -1016,17 +1020,17 @@ export class GameRenderer {
 
     const rightRingMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      emissive: COLORS.SUPPORT_LEG,
-      emissiveIntensity: 0.7,
+      emissive: COLORS.RIGHT_LEG,
+      emissiveIntensity: 1.5,
       roughness: 0.2,
     });
     const rightRing = new THREE.Mesh(ringGeo, rightRingMat);
     rightRing.position.set(PHYSICS.SOCKET_R.x + 0.12, PHYSICS.SOCKET_R.y, 0);
     this.robotGroup.add(rightRing);
 
-    // Bright pink pulsing halo ring that sits around the currently active shoulder pod!
+    // Pulsing halo ring around the currently active shoulder pod (matches that hand's Blue/Green color!)
     const activeHaloMat = new THREE.MeshBasicMaterial({
-      color: COLORS.ACTIVE_LEG_BRIGHT,
+      color: COLORS.LEFT_LEG_BRIGHT,
       transparent: true,
       opacity: 0.85,
       side: THREE.DoubleSide,
@@ -1042,6 +1046,7 @@ export class GameRenderer {
       leftRingMat,
       rightRingMat,
       activeHalo,
+      activeHaloMat,
       antennaTipMat,
       bioCoreMesh,
     };
@@ -1652,9 +1657,9 @@ export class GameRenderer {
     // Bold glowing dashed bars representing the natural unstretched length of the next rope!
     const dashGeo = new THREE.PlaneGeometry(1, 0.12);
     const boldDashMat = new THREE.MeshBasicMaterial({
-      color: COLORS.ACTIVE_LEG_BRIGHT,
+      color: COLORS.LEFT_LEG_BRIGHT,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.82,
     });
     const boldDashMesh = new THREE.InstancedMesh(dashGeo, boldDashMat, this.boldDashCount);
     boldDashMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -1665,7 +1670,7 @@ export class GameRenderer {
     const lengthTickMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.9,
     });
     const lengthTickMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.34), lengthTickMat);
     lengthTickMesh.position.z = 0.27;
@@ -1678,11 +1683,11 @@ export class GameRenderer {
       new THREE.Vector3(1, 1, 0.24),
     ]);
     const aimLineMat = new THREE.LineDashedMaterial({
-      color: COLORS.ACTIVE_LEG,
+      color: COLORS.LEFT_LEG,
       dashSize: 0.22,
       gapSize: 0.22,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.58,
     });
     const aimLine = new THREE.Line(aimLineGeo, aimLineMat);
     aimLine.computeLineDistances();
@@ -1691,7 +1696,7 @@ export class GameRenderer {
     // Snap target diamond on the exact rock impact point
     const snapMarker = new THREE.Group();
     const snapMarkerMat = new THREE.MeshBasicMaterial({
-      color: COLORS.ACTIVE_LEG_BRIGHT,
+      color: COLORS.LEFT_LEG_BRIGHT,
       transparent: true,
       opacity: 0.95,
     });
@@ -1773,7 +1778,11 @@ export class GameRenderer {
     this.robotLight.position.set(robot.pos.x, robot.pos.y + 0.4, 2.8);
 
     // Antenna bob & biological sample vial gentle pendulum sway
-    this.antennaTipMat.emissive.setHex(COLORS.ACTIVE_LEG);
+    const isLeft = activeLeg === 'L';
+    const activeLegColor = isLeft ? COLORS.LEFT_LEG : COLORS.RIGHT_LEG;
+    const activeLegBright = isLeft ? COLORS.LEFT_LEG_BRIGHT : COLORS.RIGHT_LEG_BRIGHT;
+
+    this.antennaTipMat.emissive.setHex(activeLegColor);
     this.antennaGroup.rotation.z = Math.max(-0.55, Math.min(0.55, -robot.vel.x * 0.045 - robot.omega * 0.08));
 
     const targetSampleSway = Math.max(-0.48, Math.min(0.48, -robot.angle * 0.55 - robot.vel.x * 0.032));
@@ -1783,22 +1792,22 @@ export class GameRenderer {
     this.bioCoreMesh.rotation.y = time * 1.8;
     this.bioCoreMesh.scale.setScalar(0.92 + Math.sin(time * 5.0) * 0.12);
 
-    // Strongly emphasize the currently played leg in bright neon pink; resting leg in calm cyan
-    const pulse = 1.4 + Math.sin(time * 8.5) * 0.6;
+    // Distinctive permanent colors per hand: Left = Blue, Right = Green; active hand pulses brighter with halo!
+    const pulse = 1.45 + Math.sin(time * 8.5) * 0.55;
     const activeScale = 1.28 + Math.sin(time * 8.5) * 0.14;
-    const isLeft = activeLeg === 'L';
 
-    this.leftPodRingMat.emissive.setHex(isLeft ? COLORS.ACTIVE_LEG : COLORS.SUPPORT_LEG);
-    this.leftPodRingMat.emissiveIntensity = isLeft ? pulse + 0.5 : 0.4;
-    this.leftPodRing.scale.setScalar(isLeft ? activeScale : 0.92);
+    this.leftPodRingMat.emissive.setHex(COLORS.LEFT_LEG);
+    this.leftPodRingMat.emissiveIntensity = isLeft ? pulse + 0.45 : 0.55;
+    this.leftPodRing.scale.setScalar(isLeft ? activeScale : 0.94);
 
-    this.rightPodRingMat.emissive.setHex(!isLeft ? COLORS.ACTIVE_LEG : COLORS.SUPPORT_LEG);
-    this.rightPodRingMat.emissiveIntensity = !isLeft ? pulse + 0.5 : 0.4;
-    this.rightPodRing.scale.setScalar(!isLeft ? activeScale : 0.92);
+    this.rightPodRingMat.emissive.setHex(COLORS.RIGHT_LEG);
+    this.rightPodRingMat.emissiveIntensity = !isLeft ? pulse + 0.45 : 0.55;
+    this.rightPodRing.scale.setScalar(!isLeft ? activeScale : 0.94);
 
-    const showHalo = phase !== 'TITLE' && phase !== 'GAME_OVER';
+    const showHalo = phase !== 'TITLE' && phase !== 'GAME_OVER' && phase !== 'VICTORY';
     this.activeHalo.visible = showHalo;
     if (showHalo) {
+      this.activeHaloMat.color.setHex(activeLegBright);
       const sockLocal = isLeft ? PHYSICS.SOCKET_L : PHYSICS.SOCKET_R;
       this.activeHalo.position.set(
         sockLocal.x + (isLeft ? -0.14 : 0.14),
@@ -1913,6 +1922,7 @@ export class GameRenderer {
   }
 
   private updateAimVisuals(
+    activeLeg: LegId,
     phase: PlayPhase,
     aim: AimPreview | null,
     time: number
@@ -1932,14 +1942,12 @@ export class GameRenderer {
     const uy = dy / totalDist;
     const angle = Math.atan2(uy, ux);
 
-    // Color-code thin stretch tail by predicted remaining rope health
-    const tailColor = aim.willSnapInstantly
-      ? COLORS.DANGER_ROPE
-      : aim.predictedHealth < 30
-        ? COLORS.DANGER_ROPE
-        : aim.predictedHealth < 65
-          ? COLORS.WARN_ROPE
-          : COLORS.ACTIVE_LEG_BRIGHT;
+    // Match the dashed aim line directly to the active hand's distinctive color (Blue Left / Green Right), slightly faded!
+    // Only turn crimson on instant-crack over-stretch so it's always crystal clear which hand you're reattaching!
+    const legBase = activeLeg === 'L' ? COLORS.LEFT_LEG : COLORS.RIGHT_LEG;
+    const legBright = activeLeg === 'L' ? COLORS.LEFT_LEG_BRIGHT : COLORS.RIGHT_LEG_BRIGHT;
+    const tailColor = aim.willSnapInstantly ? COLORS.DANGER_ROPE : legBase;
+    const reticleColor = aim.willSnapInstantly ? COLORS.DANGER_ROPE : legBright;
 
     // 1. BOLD dashed segment: exact length of this turn's natural rope (0 -> min(totalDist, natLen))
     const boldSpan = Math.min(totalDist, natLen);
@@ -1947,8 +1955,8 @@ export class GameRenderer {
     const dashLen = 0.27;
     let instanceIdx = 0;
 
-    this.boldDashMat.color.setHex(COLORS.ACTIVE_LEG_BRIGHT);
-    this.boldDashMat.opacity = isSwinging ? 0.96 : 0.85;
+    this.boldDashMat.color.setHex(legBright);
+    this.boldDashMat.opacity = isSwinging ? 0.86 : 0.72;
 
     for (let d = 0.22; d < boldSpan - 0.05 && instanceIdx < this.boldDashCount; d += dashStep) {
       const segL = Math.min(dashLen, boldSpan - d);
@@ -1970,7 +1978,7 @@ export class GameRenderer {
     }
     this.boldDashMesh.instanceMatrix.needsUpdate = true;
 
-    // 2. Crisp divider tick + THIN dashed line from naturalLength out to target hitPoint (or cursor!)
+    // 2. Crisp divider tick + THIN faded dashed line from naturalLength out to target hitPoint
     const hasStretchTail = totalDist > natLen + 0.08;
     this.lengthTickMesh.visible = hasStretchTail;
     this.aimLine.visible = hasStretchTail;
@@ -1980,7 +1988,7 @@ export class GameRenderer {
       const splitY = aim.origin.y + uy * natLen;
       this.lengthTickMesh.position.set(splitX, splitY, 0.27);
       this.lengthTickMesh.rotation.z = angle;
-      this.lengthTickMat.color.setHex(tailColor);
+      this.lengthTickMat.color.setHex(reticleColor);
 
       const linePos = this.aimLineGeo.attributes.position as THREE.BufferAttribute;
       linePos.setXYZ(0, splitX, splitY, 0.24);
@@ -1989,7 +1997,7 @@ export class GameRenderer {
       this.aimLine.computeLineDistances();
 
       this.aimLineMat.color.setHex(tailColor);
-      this.aimLineMat.opacity = aim.willSnapInstantly ? 0.55 : isSwinging ? 0.85 : 0.65;
+      this.aimLineMat.opacity = aim.willSnapInstantly ? 0.58 : isSwinging ? 0.64 : 0.48;
     }
 
     // 3. Snap target diamond on rock
@@ -1999,7 +2007,7 @@ export class GameRenderer {
       const s = 1.0 + Math.sin(time * 10) * 0.15;
       this.snapMarker.scale.setScalar(s);
       this.snapMarker.rotation.z = time * 1.8;
-      this.snapMarkerMat.color.setHex(tailColor);
+      this.snapMarkerMat.color.setHex(reticleColor);
     }
 
     // 4. Crosshair at cursor/touch
@@ -2007,7 +2015,7 @@ export class GameRenderer {
     this.crosshairGroup.position.set(aim.crosshair.x, aim.crosshair.y, 0.32);
     this.crosshairGroup.rotation.z = isSwinging ? Math.sin(time * 9) * 0.18 : 0;
     this.crosshairGroup.scale.setScalar(isSwinging ? 1.15 : 1.0);
-    this.crosshairMat.color.setHex(tailColor);
+    this.crosshairMat.color.setHex(reticleColor);
     this.crosshairXGroup.visible = aim.willSnapInstantly;
   }
 

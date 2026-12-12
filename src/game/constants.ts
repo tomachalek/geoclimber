@@ -79,6 +79,17 @@ export const PHYSICS = {
 } as const;
 
 export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
+  rookie: {
+    id: 'rookie',
+    label: 'ROOKIE',
+    subtitle: '50m climb • very gentle',
+    targetHeight: 50,
+    maxExcessRatio: 3.45,
+    fatigueMult: 0.45,
+    wallDamageMult: 0.58,
+    batteryBurnRate: 13,
+    batteriesPerChunk: 3,
+  },
   easy: {
     id: 'easy',
     label: 'CADET',
@@ -86,6 +97,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     targetHeight: 70,
     maxExcessRatio: 2.79,
     fatigueMult: 0.72,
+    wallDamageMult: 1.0,
     batteryBurnRate: 18,
     batteriesPerChunk: 2,
   },
@@ -96,6 +108,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     targetHeight: 95,
     maxExcessRatio: 2.29,
     fatigueMult: 1.0,
+    wallDamageMult: 1.0,
     batteryBurnRate: 24,
     batteriesPerChunk: 2,
   },
@@ -106,26 +119,28 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     targetHeight: 125,
     maxExcessRatio: 1.86,
     fatigueMult: 1.35,
+    wallDamageMult: 1.0,
     batteryBurnRate: 31,
     batteriesPerChunk: 1,
   },
 };
 
 export const COLORS = {
-  /** Vivid pink/magenta emphasizes the currently active leg! */
-  ACTIVE_LEG: 0xff4db8,
-  ACTIVE_LEG_BRIGHT: 0xff85d0,
-  /** Calm cyan/ice-blue for the anchored support leg */
-  SUPPORT_LEG: 0x38bdf8,
-  /** Electric cyan-gold for active winch spooling */
-  WINCH_GLOW: 0x38f8c4,
-  /** Amber warning when rope health is below 50% or abrading */
+  /** Left hand / rope: vibrant Sky Blue */
+  LEFT_LEG: 0x38bdf8,
+  LEFT_LEG_BRIGHT: 0x7dd3fc,
+  /** Right hand / rope: vibrant Emerald Green */
+  RIGHT_LEG: 0x22d37a,
+  RIGHT_LEG_BRIGHT: 0x6ee7a8,
+  /** Electric gold-white for active winch spooling */
+  WINCH_GLOW: 0xfef08a,
+  /** Amber warning when rope health is low or abrading */
   WARN_ROPE: 0xfbbf24,
   /** Critical crimson when rope health is critical or instant crack */
   DANGER_ROPE: 0xf43f5e,
-  /** Battery power cell glow */
-  BATTERY_GLOW: 0x22d3ee,
-  BATTERY_CORE: 0x34d399,
+  /** Battery power cell amber-gold glow (distinct from green right rope!) */
+  BATTERY_GLOW: 0xfde047,
+  BATTERY_CORE: 0xf59e0b,
   /** Bioluminescent biological sample inside robot's bottom flask */
   BIO_SAMPLE: 0x4ade80,
   ROBOT_BODY: 0xeaf1fa,

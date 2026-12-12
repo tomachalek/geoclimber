@@ -197,7 +197,7 @@ export class ElastorGame {
   private loadDifficulty(): DifficultyId {
     try {
       const raw = localStorage.getItem(DIFF_STORAGE_KEY);
-      if (raw === 'easy' || raw === 'normal' || raw === 'hard') return raw;
+      if (raw === 'rookie' || raw === 'easy' || raw === 'normal' || raw === 'hard') return raw;
     } catch {
       // Ignore storage errors
     }
@@ -536,16 +536,17 @@ export class ElastorGame {
 
     const isLeft = this.activeLeg === 'L';
     const lenLabel = `${this.nextRopeLength.toFixed(1)}m`;
+    this.turnPillEl.classList.toggle('leg-right', !isLeft);
     this.turnPillEl.classList.toggle('swinging', this.phase === 'SWINGING');
 
     if (this.phase === 'SWINGING') {
       this.turnLabelEl.textContent = isLeft
-        ? `◀ SHOOT ${lenLabel} ROPE`
-        : `SHOOT ${lenLabel} ROPE ▶`;
+        ? `◀ SHOOT ${lenLabel} (BLUE)`
+        : `SHOOT ${lenLabel} (GREEN) ▶`;
     } else {
       this.turnLabelEl.textContent = isLeft
-        ? `◀ LEFT LEG • ${lenLabel}`
-        : `RIGHT LEG • ${lenLabel} ▶`;
+        ? `◀ LEFT • ${lenLabel}`
+        : `RIGHT • ${lenLabel} ▶`;
     }
 
     this.updateVitalsHud();
@@ -612,6 +613,8 @@ export class ElastorGame {
       const isActive = this.activeLeg === leg;
       const isDanger = health < 25;
       const isWarn = !isDanger && health < 55;
+      meterEl.classList.toggle('leg-left', leg === 'L');
+      meterEl.classList.toggle('leg-right', leg === 'R');
       meterEl.classList.toggle('active-leg', isActive && !isDanger && !isWarn);
       meterEl.classList.toggle('warn', isWarn);
       meterEl.classList.toggle('danger', isDanger);
@@ -621,12 +624,13 @@ export class ElastorGame {
     updateRopeRing('L', this.ropeMeterLeftEl, this.ropeArcLeftEl, this.ropePctLeftEl);
     updateRopeRing('R', this.ropeMeterRightEl, this.ropeArcRightEl, this.ropePctRightEl);
 
-    // Live aim stretch-health preview near crosshair
+    // Live aim stretch-health preview near crosshair (tinted to match active leg!)
     if (this.currentAim && (this.phase === 'TWO_LEGS' || this.phase === 'SWINGING')) {
       const screen = this.renderer.worldToScreen(this.currentAim.crosshair);
       this.aimHealthBadgeEl.classList.remove('hidden');
       this.aimHealthBadgeEl.style.left = `${screen.x.toFixed(1)}px`;
       this.aimHealthBadgeEl.style.top = `${screen.y.toFixed(1)}px`;
+      this.aimHealthBadgeEl.classList.toggle('leg-right', this.activeLeg === 'R');
 
       if (this.currentAim.willSnapInstantly) {
         this.aimHealthBadgeEl.textContent = 'OVER-STRETCH: CRACK!';
@@ -660,10 +664,11 @@ export class ElastorGame {
 
     this.hintBannerEl.classList.remove('hidden');
     const len = this.nextRopeLength.toFixed(1);
+    const handColor = this.activeLeg === 'L' ? 'blue LEFT' : 'green RIGHT';
     if (this.phase === 'SWINGING') {
       this.hintTextEl.textContent = `Bold line = ${len}m rope size. Thin line = elastic stretch that hoists you up!`;
     } else {
-      this.hintTextEl.textContent = `Hold cavern to drop pink leg & swing — bold dash = ${len}m rope, thin = stretch!`;
+      this.hintTextEl.textContent = `Hold cavern to drop ${handColor} leg & swing — bold dash = ${len}m rope, thin = stretch!`;
     }
   }
 
@@ -718,7 +723,7 @@ export class ElastorGame {
         this.renderer.spawnBurst(
           activeThread.anchor,
           activeThread.anchorNormal,
-          COLORS.ACTIVE_LEG,
+          this.activeLeg === 'L' ? COLORS.LEFT_LEG : COLORS.RIGHT_LEG,
           8,
           1.2,
           4.2
@@ -925,10 +930,12 @@ export class ElastorGame {
           thread.inStretchCycle = false;
           thread.peakCycleStretch = 0;
 
+          const legBright =
+            this.activeLeg === 'L' ? COLORS.LEFT_LEG_BRIGHT : COLORS.RIGHT_LEG_BRIGHT;
           this.renderer.spawnBurst(
             thread.anchor,
             thread.anchorNormal,
-            remainingHealth < 45 ? COLORS.WARN_ROPE : COLORS.ACTIVE_LEG_BRIGHT,
+            remainingHealth < 45 ? COLORS.WARN_ROPE : legBright,
             15,
             2.2,
             6.6
@@ -1076,7 +1083,7 @@ export class ElastorGame {
       this.victoryConfettiCooldown -= dt;
       if (this.victoryConfettiCooldown <= 0) {
         const camp = this.world.getSurfaceCamp();
-        const colors = [COLORS.ACTIVE_LEG_BRIGHT, COLORS.BATTERY_CORE, 0xfbbf24, 0x38bdf8];
+        const colors = [COLORS.LEFT_LEG_BRIGHT, COLORS.RIGHT_LEG_BRIGHT, 0xfbbf24, 0xffffff];
         const col = colors[Math.floor(Math.random() * colors.length)];
         this.renderer.spawnBurst(
           { x: camp.centerX + (Math.random() - 0.5) * 9, y: camp.y + 3.5 + Math.random() * 2.5 },
@@ -1110,7 +1117,8 @@ export class ElastorGame {
         this.difficulty.batteryBurnRate,
         this.phase !== 'TITLE',
         this.difficulty.fatigueMult,
-        this.difficulty.maxExcessRatio
+        this.difficulty.maxExcessRatio,
+        this.difficulty.wallDamageMult
       );
 
       for (const snap of snaps) {

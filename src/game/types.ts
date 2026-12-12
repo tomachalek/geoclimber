@@ -5,7 +5,7 @@ export interface Vec2 {
 
 export type LegId = 'L' | 'R';
 
-export type DifficultyId = 'easy' | 'normal' | 'hard';
+export type DifficultyId = 'rookie' | 'easy' | 'normal' | 'hard';
 
 export interface DifficultyConfig {
   id: DifficultyId;
@@ -17,6 +17,8 @@ export interface DifficultyConfig {
   maxExcessRatio: number;
   /** Multiplier on dynamic stretch-cycle & winch strain fatigue damage */
   fatigueMult: number;
+  /** Multiplier on hull wall-impact damage */
+  wallDamageMult: number;
   /** Base battery drain per second when running the winch motor */
   batteryBurnRate: number;
   /** Battery powerups spawned per vertical chunk */

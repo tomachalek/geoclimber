@@ -406,7 +406,8 @@ export function stepPhysics(
   batteryBurnRate = 24,
   tickRopeWear = true,
   fatigueMult = 1.0,
-  maxExcessRatio = 1.85
+  maxExcessRatio = 1.85,
+  wallDamageMult = 1.0
 ): PhysicsStepResult {
   const collisions: CollisionEvent[] = [];
   const snaps: RopeSnapEvent[] = [];
@@ -687,7 +688,9 @@ export function stepPhysics(
           if (impactSpeed >= PHYSICS.WALL_DAMAGE_MIN_SPEED && robot.invulnTimer <= 0) {
             damage = Math.min(
               44,
-              (impactSpeed - (PHYSICS.WALL_DAMAGE_MIN_SPEED - 0.2)) * PHYSICS.WALL_DAMAGE_SCALE
+              (impactSpeed - (PHYSICS.WALL_DAMAGE_MIN_SPEED - 0.2)) *
+                PHYSICS.WALL_DAMAGE_SCALE *
+                wallDamageMult
             );
             robot.hull = Math.max(0, robot.hull - damage);
             robot.invulnTimer = PHYSICS.DAMAGE_COOLDOWN;
