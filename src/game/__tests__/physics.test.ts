@@ -125,6 +125,32 @@ describe('WorldGenerator', () => {
     expect(hitCeiling!.point.y).toBeGreaterThan(camp.y + 4.0);
     expect(hitCeiling!.point.y).toBeLessThanOrEqual(camp.tentPeakY + 0.1);
   });
+
+  it('guarantees a sphere larger than the robot can continuously pass from 0m to surface across 50 random seeds', () => {
+    const testRadius = PHYSICS.ROBOT_RADIUS * 1.35; // 35% safety margin beyond robot diameter!
+
+    for (let seed = 1; seed <= 50; seed++) {
+      const gen = new WorldGenerator(seed * 7919, 2, 95);
+      const chunks = gen.ensureChunksForY(0, 100);
+      const undergroundChunks = chunks.filter((c) => c.leftPoints.length > 1);
+      expect(undergroundChunks.length).toBeGreaterThanOrEqual(5);
+
+      for (let i = 0; i < undergroundChunks.length; i++) {
+        const c = undergroundChunks[i];
+        const prev = i > 0 ? undergroundChunks[i - 1] : undefined;
+        const exitX = gen.runSpherePreflight(
+          c.yStart,
+          c.yEnd,
+          c.leftPoints,
+          c.rightPoints,
+          c.islands,
+          prev,
+          testRadius
+        );
+        expect(exitX, `Seed ${seed}, chunk ${c.id} blocked!`).not.toBeNull();
+      }
+    }
+  });
 });
 
 describe('Elastic Bungee Climbing & Stretch-Based Health', () => {

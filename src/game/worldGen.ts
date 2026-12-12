@@ -66,6 +66,8 @@ export class WorldGenerator {
   private chunks = new Map<number, RockChunk>();
   private lastLeftTop: Vec2 | null = null;
   private lastRightTop: Vec2 | null = null;
+  /** Reachable exit X coordinate at the top of the last chunk for continuous sphere preflight */
+  private lastPassableX = 0;
 
   /** Continuous procedural meandering spine waypoints for curving tectonic fissure */
   private spineNodes: SpineNode[] = [];
@@ -97,6 +99,7 @@ export class WorldGenerator {
     this.chunks.clear();
     this.lastLeftTop = null;
     this.lastRightTop = null;
+    this.lastPassableX = 0;
     this.nextBatteryId = 1;
     this.surfaceCamp = null;
     this.initSpine();
@@ -280,8 +283,8 @@ export class WorldGenerator {
     this.buildMountainWall(leftPoints, -1, yStart, effectiveTopY, chunkIdx, isSurfaceChunk, rng);
     this.buildMountainWall(rightPoints, 1, yStart, effectiveTopY, chunkIdx, isSurfaceChunk, rng);
 
-    // Enforce true 2D navigable clearance while allowing opposing peaks to overlap in X!
-    this.enforce2DClearance(leftPoints, rightPoints, 3.0);
+    // Enforce true 2D + dense horizontal-slice navigable clearance (including across chunk seam with prevChunk!)
+    this.enforce2DClearance(leftPoints, rightPoints, 2.8, prevChunk);
 
     // On the surface chunk, cleanly flare the top borehole rim to match the scientific tent opening!
     if (isSurfaceChunk) {
@@ -294,17 +297,66 @@ export class WorldGenerator {
         x: camp.centerX + camp.holeHalfWidth,
         y: camp.y,
       };
+      // Re-verify clearance right below the flared borehole rim
+      this.enforce2DClearance(leftPoints, rightPoints, 2.8, prevChunk);
     }
 
-    this.lastLeftTop = leftPoints[leftPoints.length - 1];
-    this.lastRightTop = rightPoints[rightPoints.length - 1];
-
     // Occasional jagged floating rock islands below the surface chamber
-    const islands: Vec2[][] = [];
+    let islands: Vec2[][] = [];
     if (chunkIdx >= 1 && !isSurfaceChunk && rng() < 0.55) {
       const island = this.tryBuildIsland(yStart, effectiveTopY, leftPoints, rightPoints, rng);
       if (island) islands.push(island);
     }
+
+    // Preflight sphere-passability check: internally pass a sphere (robot radius + 42% safety margin!)
+    // from bottom to top of this chunk; if anything pinches, automatically carve open & re-verify!
+    const preflightRadius = PHYSICS.ROBOT_RADIUS * 1.42; // ~0.80m radius (1.60m diameter vs 1.12m robot)
+    if (chunkIdx >= 0) {
+      let exitX = this.runSpherePreflight(
+        yStart,
+        effectiveTopY,
+        leftPoints,
+        rightPoints,
+        islands,
+        prevChunk,
+        preflightRadius
+      );
+
+      if (exitX === null && islands.length > 0) {
+        // First try dropping any island that caused the choke
+        islands = [];
+        exitX = this.runSpherePreflight(
+          yStart,
+          effectiveTopY,
+          leftPoints,
+          rightPoints,
+          islands,
+          prevChunk,
+          preflightRadius
+        );
+      }
+
+      if (exitX === null) {
+        // Guaranteed fallback carve along the meandering spine so the sphere ALWAYS fits cleanly!
+        this.carveGuaranteedCorridor(leftPoints, rightPoints, isSurfaceChunk, preflightRadius + 0.55);
+        this.enforce2DClearance(leftPoints, rightPoints, 2.8, prevChunk);
+        exitX =
+          this.runSpherePreflight(
+            yStart,
+            effectiveTopY,
+            leftPoints,
+            rightPoints,
+            islands,
+            prevChunk,
+            preflightRadius
+          ) ?? this.sampleSpine(effectiveTopY).x;
+      }
+
+      this.lastPassableX = exitX;
+    }
+
+    this.lastLeftTop = leftPoints[leftPoints.length - 1];
+    this.lastRightTop = rightPoints[rightPoints.length - 1];
 
     const segments: RockSegment[] = [];
     const spikeTips: SpikeTip[] = [];
@@ -698,15 +750,34 @@ export class WorldGenerator {
   }
 
   /**
-   * True 2D Euclidean clearance enforcement:
-   * Allows left peaks and right peaks to overlap on the X-axis at different Y elevations,
-   * while guaranteeing at least `minPassage` units of 2D diagonal clearance everywhere!
+   * True 2D Euclidean + dense horizontal-slice clearance enforcement:
+   * Allows staggered mountain peaks to overlap on the X-axis at different Y elevations,
+   * while guaranteeing every horizontal slice AND every 2D diagonal passage (including chunk seams)
+   * stays comfortably wider than the robot!
    */
-  private enforce2DClearance(leftPts: Vec2[], rightPts: Vec2[], minPassage: number): void {
+  private enforce2DClearance(
+    leftPts: Vec2[],
+    rightPts: Vec2[],
+    minPassage: number,
+    prevChunk?: RockChunk
+  ): void {
     const minDistSq = minPassage * minPassage;
 
+    // Include top ~4m of previous chunk's wall vertices so chunk seams never pinch!
+    const prevLeftTail =
+      prevChunk && prevChunk.leftPoints.length > 1
+        ? prevChunk.leftPoints.filter((p) => p.y >= leftPts[0].y - 4.0)
+        : [];
+    const prevRightTail =
+      prevChunk && prevChunk.rightPoints.length > 1
+        ? prevChunk.rightPoints.filter((p) => p.y >= rightPts[0].y - 4.0)
+        : [];
+
+    const combinedLeft = [...prevLeftTail.slice(0, -1), ...leftPts];
+    const combinedRight = [...prevRightTail.slice(0, -1), ...rightPts];
+
     const pushWallBack = (wall: Vec2[], opposite: Vec2[], side: -1 | 1) => {
-      for (let pass = 0; pass < 2; pass++) {
+      for (let pass = 0; pass < 3; pass++) {
         for (let i = 1; i < wall.length - 1; i++) {
           const p = wall[i];
           let closestDistSq = Infinity;
@@ -724,26 +795,216 @@ export class WorldGenerator {
             }
           }
 
-          // Also ensure left vertex never crosses right of opposite wall at the same Y
+          // Guarantee horizontal gap at p.y
           const oppXAtY = this.sampleWallXAtY(opposite, p.y);
           const sameYGap = side === -1 ? oppXAtY - p.x : p.x - oppXAtY;
-          if (sameYGap < minPassage * 0.88) {
-            const needed = minPassage * 0.88 - sameYGap;
+          if (sameYGap < minPassage) {
+            const needed = minPassage - sameYGap + 0.1;
             p.x += side * needed;
             continue;
           }
 
           if (closestDistSq < minDistSq) {
             const deficit = minPassage - Math.sqrt(closestDistSq);
-            // Retreat slightly back toward this wall's outer side
-            p.x += side * (deficit + 0.15);
+            p.x += side * (deficit + 0.18);
           }
         }
       }
     };
 
-    pushWallBack(leftPts, rightPts, -1);
-    pushWallBack(rightPts, leftPts, 1);
+    pushWallBack(leftPts, combinedRight, -1);
+    pushWallBack(rightPts, combinedLeft, 1);
+
+    // Dense horizontal-slice pass: catch any mid-segment diagonal pinch between vertices!
+    const yMin = leftPts[0].y;
+    const yMax = leftPts[leftPts.length - 1].y;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let y = yMin + 0.25; y < yMax - 0.1; y += 0.25) {
+        const lIdx = this.findSegmentIndexAtY(leftPts, y);
+        const rIdx = this.findSegmentIndexAtY(rightPts, y);
+        const lx = this.sampleWallXAtY(leftPts, y);
+        const rx = this.sampleWallXAtY(rightPts, y);
+        const gap = rx - lx;
+        if (gap < minPassage) {
+          const pushEach = (minPassage - gap) * 0.55 + 0.08;
+          // Push interior endpoints of both straddling segments outward
+          if (lIdx > 0 && lIdx < leftPts.length - 1) leftPts[lIdx].x -= pushEach;
+          if (lIdx + 1 > 0 && lIdx + 1 < leftPts.length - 1) leftPts[lIdx + 1].x -= pushEach;
+          if (rIdx > 0 && rIdx < rightPts.length - 1) rightPts[rIdx].x += pushEach;
+          if (rIdx + 1 > 0 && rIdx + 1 < rightPts.length - 1) rightPts[rIdx + 1].x += pushEach;
+        }
+      }
+    }
+  }
+
+  private findSegmentIndexAtY(pts: Vec2[], y: number): number {
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (y >= pts[i].y && y <= pts[i + 1].y) return i;
+    }
+    return Math.max(0, pts.length - 2);
+  }
+
+  /**
+   * Emergency corridor carve along the meandering spine if a sphere preflight detects any blockage.
+   */
+  private carveGuaranteedCorridor(
+    leftPts: Vec2[],
+    rightPts: Vec2[],
+    keepTopEndpoints: boolean,
+    minHalfWidth: number
+  ): void {
+    const endL = keepTopEndpoints ? leftPts.length - 1 : leftPts.length;
+    for (let i = 1; i < endL; i++) {
+      const s = this.sampleSpine(leftPts[i].y);
+      if (leftPts[i].x > s.x - minHalfWidth) {
+        leftPts[i].x = s.x - minHalfWidth;
+      }
+    }
+    const endR = keepTopEndpoints ? rightPts.length - 1 : rightPts.length;
+    for (let i = 1; i < endR; i++) {
+      const s = this.sampleSpine(rightPts[i].y);
+      if (rightPts[i].x < s.x + minHalfWidth) {
+        rightPts[i].x = s.x + minHalfWidth;
+      }
+    }
+  }
+
+  /**
+   * Preflight passability verifier: floods a 2D circle/sphere of radius `sphereRadius`
+   * from the bottom of the chunk (yStart) to the top (yEnd), checking exact distance against
+   * left wall, right wall, islands, and the top margin of the previous chunk.
+   * Returns a reachable exit X at yEnd if passable, or null if blocked!
+   */
+  public runSpherePreflight(
+    yStart: number,
+    yEnd: number,
+    leftPts: Vec2[],
+    rightPts: Vec2[],
+    islands: Vec2[][],
+    prevChunk: RockChunk | undefined,
+    sphereRadius: number
+  ): number | null {
+    const step = 0.36;
+    const rows = Math.max(2, Math.ceil((yEnd - yStart) / step) + 1);
+    const rSq = sphereRadius * sphereRadius;
+
+    // Gather all obstacle segments relevant to this chunk (including seam overlap from prevChunk)
+    const segs: Array<{ ax: number; ay: number; bx: number; by: number }> = [];
+    for (let i = 0; i < leftPts.length - 1; i++) {
+      segs.push({ ax: leftPts[i].x, ay: leftPts[i].y, bx: leftPts[i + 1].x, by: leftPts[i + 1].y });
+    }
+    for (let i = 0; i < rightPts.length - 1; i++) {
+      segs.push({
+        ax: rightPts[i].x,
+        ay: rightPts[i].y,
+        bx: rightPts[i + 1].x,
+        by: rightPts[i + 1].y,
+      });
+    }
+    for (const poly of islands) {
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        segs.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y });
+      }
+    }
+    if (prevChunk) {
+      for (const s of prevChunk.segments) {
+        if (Math.max(s.ay, s.by) >= yStart - sphereRadius * 2) {
+          segs.push({ ax: s.ax, ay: s.ay, bx: s.bx, by: s.by });
+        }
+      }
+    }
+
+    // Determine horizontal grid bounds
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const p of leftPts) {
+      if (p.x < minX) minX = p.x;
+    }
+    for (const p of rightPts) {
+      if (p.x > maxX) maxX = p.x;
+    }
+    const cols = Math.max(4, Math.ceil((maxX - minX) / step) + 1);
+
+    // Precompute walkable grid: cell (r, c) is free if strictly inside walls and >= sphereRadius from all segments
+    const free = new Uint8Array(rows * cols);
+    for (let r = 0; r < rows; r++) {
+      const y = Math.min(yEnd, yStart + r * step);
+      const lx = this.sampleWallXAtY(leftPts, y);
+      const rx = this.sampleWallXAtY(rightPts, y);
+      if (rx - lx < sphereRadius * 2) continue;
+
+      for (let c = 0; c < cols; c++) {
+        const x = minX + c * step;
+        if (x < lx + sphereRadius || x > rx - sphereRadius) continue;
+
+        let blocked = false;
+        for (let k = 0; k < segs.length; k++) {
+          const s = segs[k];
+          if (y < Math.min(s.ay, s.by) - sphereRadius || y > Math.max(s.ay, s.by) + sphereRadius) {
+            continue;
+          }
+          if (pointToSegmentDistSq(x, y, s.ax, s.ay, s.bx, s.by) < rSq) {
+            blocked = true;
+            break;
+          }
+        }
+        if (!blocked) {
+          free[r * cols + c] = 1;
+        }
+      }
+    }
+
+    // BFS from bottom row (row 0) — seed near lastPassableX if free, else all free bottom cells
+    const visited = new Uint8Array(rows * cols);
+    const queue: number[] = [];
+
+    const preferredCol = Math.max(0, Math.min(cols - 1, Math.round((this.lastPassableX - minX) / step)));
+    if (free[preferredCol]) {
+      visited[preferredCol] = 1;
+      queue.push(preferredCol);
+    } else {
+      for (let c = 0; c < cols; c++) {
+        if (free[c]) {
+          visited[c] = 1;
+          queue.push(c);
+        }
+      }
+    }
+
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [1, 1],
+      [-1, 1],
+    ];
+
+    let head = 0;
+    while (head < queue.length) {
+      const idx = queue[head++];
+      const r = Math.floor(idx / cols);
+      const c = idx - r * cols;
+
+      if (r === rows - 1) {
+        return minX + c * step;
+      }
+
+      for (let d = 0; d < dirs.length; d++) {
+        const nr = r + dirs[d][1];
+        const nc = c + dirs[d][0];
+        if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+        const nIdx = nr * cols + nc;
+        if (free[nIdx] && !visited[nIdx]) {
+          visited[nIdx] = 1;
+          queue.push(nIdx);
+        }
+      }
+    }
+
+    return null;
   }
 
   private sampleWallXAtY(pts: Vec2[], y: number): number {
