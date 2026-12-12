@@ -550,6 +550,11 @@ body,
   box-shadow: 0 0 18px rgba(52, 211, 153, 0.45);
 }
 
+.winch-pad {
+  margin-left: auto;
+  padding: 14px 18px;
+}
+
 .swing-pad.empty {
   border-color: rgba(244, 63, 94, 0.4);
   color: #fda4af;

@@ -57,12 +57,12 @@
               </div>
               <span id="hull-pct" class="vital-pct">100%</span>
             </div>
-            <div id="fuel-meter" class="vital-meter fuel-meter" aria-label="Thruster fuel" title="Thruster Fuel">
+            <div id="battery-meter" class="vital-meter fuel-meter" aria-label="Winch battery" title="Winch Battery">
               <span class="vital-icon">⚡</span>
               <div class="vital-track">
-                <div id="fuel-fill" class="vital-fill fuel-fill" style="width: 100%"></div>
+                <div id="battery-fill" class="vital-fill fuel-fill" style="width: 100%"></div>
               </div>
-              <span id="fuel-pct" class="vital-pct">100%</span>
+              <span id="battery-pct" class="vital-pct">100%</span>
             </div>
           </div>
         </div>
@@ -95,11 +95,10 @@
         <span id="hint-text">Hold cavern to drop pink LEFT leg &amp; swing — release to shoot!</span>
       </div>
 
-      <!-- Bottom Controls: Mobile Swing Pads + Desktop Tip -->
+      <!-- Bottom Controls: Mobile Winch Pad + Desktop Tip -->
       <div id="bottom-bar" class="bottom-bar hidden">
-        <button id="swing-left-btn" class="swing-pad" aria-label="Swing Left">◀ SWING</button>
-        <div class="desktop-swing-tip">LMB: Drop &amp; Shoot • RMB or A/D: Thruster Swing • Wheel: Zoom</div>
-        <button id="swing-right-btn" class="swing-pad" aria-label="Swing Right">SWING ▶</button>
+        <div class="desktop-swing-tip">LMB: Drop &amp; Shoot • RMB / W / Space: Electric Winch • Wheel: Zoom</div>
+        <button id="winch-btn" class="swing-pad winch-pad" aria-label="Run Electric Winch">▲ WINCH</button>
       </div>
 
       <!-- Status toast -->
@@ -112,8 +111,8 @@
           <h1 class="title">ELASTOR</h1>
           <p class="story-log">
             Seismic collapse terminated the deep geological survey 2,400m underground. Carry your
-            precious bioluminescent core sample back to the surface using polymer tethers and
-            scavenged thruster fuel canisters.
+            precious bioluminescent core sample back to the surface using elastic polymer tethers,
+            your battery-powered winch, and scavenged power cells.
           </p>
 
           <div class="difficulty-section">
@@ -121,7 +120,7 @@
             <div id="difficulty-picker" class="difficulty-picker">
               <button class="diff-btn" data-diff="easy">
                 <span class="diff-name">CADET</span>
-                <span class="diff-meta">Durable elastic • steady fuel</span>
+                <span class="diff-meta">Durable elastic • long battery</span>
               </button>
               <button class="diff-btn selected" data-diff="normal">
                 <span class="diff-name">GEOLOGIST</span>
@@ -129,7 +128,7 @@
               </button>
               <button class="diff-btn" data-diff="hard">
                 <span class="diff-name">ABYSSAL</span>
-                <span class="diff-meta">Brittle elastic • scarce fuel</span>
+                <span class="diff-meta">Brittle elastic • scarce power</span>
               </button>
             </div>
           </div>
@@ -141,11 +140,11 @@
             </div>
             <div class="how-step">
               <span class="step-num">2</span>
-              <span><strong>No timers</strong> — ropes wear only when stretched or rubbing rocks. Longer stretches give bigger lift but cost more rope health (over-stretching cracks instantly!).</span>
+              <span><strong>Hold RMB / W / Space</strong> (or <strong>▲ WINCH</strong> on mobile) to power the electric winch &amp; shorten your ropes — works best at sharp V-angles, strains &amp; drains battery near 180°!</span>
             </div>
             <div class="how-step">
               <span class="step-num">3</span>
-              <span>Watch each rope's <strong>circular health ring</strong> and your hull bar. Use <strong>RMB / A-D / touch pads</strong> to thruster-swing and <strong>scroll / pinch</strong> to zoom.</span>
+              <span>Watch each rope's <strong>circular health ring</strong>, collect glowing <strong class="fuel-text">battery cells</strong>, and use <strong>scroll / pinch</strong> to zoom out &amp; plan.</span>
             </div>
           </div>
           <button id="play-btn" class="primary-btn">BEGIN ASCENT</button>

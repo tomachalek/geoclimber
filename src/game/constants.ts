@@ -41,18 +41,25 @@ export const PHYSICS = {
   ROPE_ABRADE_HEALTH_BASE: 15.0,
   ROPE_ABRADE_HEALTH_SPEED: 4.2,
 
-  // Body damping & rope-swing pumping
+  // Body damping
   LINEAR_DRAG: 0.2,
   ANGULAR_DRAG: 1.35,
   UPRIGHT_TORQUE: 1.8,
-  SWING_THRUST: 20.5,
-  SWING_TWO_ROPE_MULT: 2.35,
-  SWING_MAX_SPEED: 14.5,
 
-  // Thruster fuel system
-  MAX_FUEL: 100,
-  FUEL_BOTTLE_AMOUNT: 45,
-  FUEL_BOTTLE_RADIUS: 0.42,
+  // Battery-powered electric winch motor (shortens attached ropes physically!)
+  MAX_BATTERY: 100,
+  BATTERY_CELL_AMOUNT: 45,
+  BATTERY_CELL_RADIUS: 0.42,
+  /** Minimum rope natural length the winch can reel down to */
+  WINCH_MIN_LENGTH: 1.05,
+  /** Free-running winch spooling speed (units/sec at zero load) */
+  WINCH_MAX_SPEED: 2.9,
+  /** Motor tension ceiling where the DC winch strains/slows down (e.g. near 180-deg tug-of-war!) */
+  WINCH_STALL_TENSION: 56.0,
+  /** Rope durability wear per second from winching at low load */
+  WINCH_BASE_ROPE_WEAR: 4.5,
+  /** Extra rope durability wear per second under heavy motor stall tension */
+  WINCH_STRAIN_ROPE_WEAR: 26.0,
 
   // Shooting timing
   SHOOT_DURATION: 0.08,
@@ -75,29 +82,29 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
   easy: {
     id: 'easy',
     label: 'CADET',
-    subtitle: 'Durable elastic • steady fuel',
-    maxExcessRatio: 2.25, // breaks at 3.25× natural length
+    subtitle: 'Durable elastic • long battery',
+    maxExcessRatio: 2.25,
     fatigueMult: 0.72,
-    fuelBurnRate: 22,
-    bottlesPerChunk: 2,
+    batteryBurnRate: 18,
+    batteriesPerChunk: 2,
   },
   normal: {
     id: 'normal',
     label: 'GEOLOGIST',
     subtitle: 'Balanced elastic • standard',
-    maxExcessRatio: 1.85, // breaks at 2.85× natural length
+    maxExcessRatio: 1.85,
     fatigueMult: 1.0,
-    fuelBurnRate: 29,
-    bottlesPerChunk: 2,
+    batteryBurnRate: 24,
+    batteriesPerChunk: 2,
   },
   hard: {
     id: 'hard',
     label: 'ABYSSAL',
-    subtitle: 'Brittle elastic • scarce fuel',
-    maxExcessRatio: 1.5, // breaks at 2.50× natural length
+    subtitle: 'Brittle elastic • scarce power',
+    maxExcessRatio: 1.5,
     fatigueMult: 1.35,
-    fuelBurnRate: 36,
-    bottlesPerChunk: 1,
+    batteryBurnRate: 31,
+    batteriesPerChunk: 1,
   },
 };
 
@@ -107,13 +114,15 @@ export const COLORS = {
   ACTIVE_LEG_BRIGHT: 0xff85d0,
   /** Calm cyan/ice-blue for the anchored support leg */
   SUPPORT_LEG: 0x38bdf8,
+  /** Electric cyan-gold for active winch spooling */
+  WINCH_GLOW: 0x38f8c4,
   /** Amber warning when rope health is below 50% or abrading */
   WARN_ROPE: 0xfbbf24,
   /** Critical crimson when rope health is critical or instant crack */
   DANGER_ROPE: 0xf43f5e,
-  /** Fuel bottle emerald-lime glow */
-  FUEL_GLOW: 0x22d3ee,
-  FUEL_LIQUID: 0x34d399,
+  /** Battery power cell glow */
+  BATTERY_GLOW: 0x22d3ee,
+  BATTERY_CORE: 0x34d399,
   /** Bioluminescent biological sample inside robot's bottom flask */
   BIO_SAMPLE: 0x4ade80,
   ROBOT_BODY: 0xeaf1fa,

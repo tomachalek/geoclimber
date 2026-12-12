@@ -1,7 +1,7 @@
 import { SoundEngine } from './audio';
 import { BIOMES, COLORS, DIFFICULTIES, PHYSICS } from './constants';
 import {
-  collectFuelBottles,
+  collectBatteryCells,
   computeAimPreview,
   computeInitialStretchDamage,
   computeRopeMaterial,
@@ -65,13 +65,11 @@ export class ElastorGame {
   private lastTwoFingerAvgY: number | null = null;
 
   private rmbHeld = false;
-  private keyLeftHeld = false;
-  private keyRightHeld = false;
-  private touchSwingLeft = false;
-  private touchSwingRight = false;
-  private currentSwingInput = 0;
-  private swingSoundCooldown = 0;
-  private emptyFuelCooldown = 0;
+  private keyWinchHeld = false;
+  private touchWinchHeld = false;
+  private currentWinchActive = false;
+  private winchSoundCooldown = 0;
+  private emptyBatteryCooldown = 0;
 
   // Loop timing
   private rafId = 0;
@@ -98,9 +96,9 @@ export class ElastorGame {
   private readonly hullMeterEl: HTMLElement;
   private readonly hullFillEl: HTMLElement;
   private readonly hullPctEl: HTMLElement;
-  private readonly fuelMeterEl: HTMLElement;
-  private readonly fuelFillEl: HTMLElement;
-  private readonly fuelPctEl: HTMLElement;
+  private readonly batteryMeterEl: HTMLElement;
+  private readonly batteryFillEl: HTMLElement;
+  private readonly batteryPctEl: HTMLElement;
   private readonly hintBannerEl: HTMLElement;
   private readonly hintTextEl: HTMLElement;
   private readonly toastEl: HTMLElement;
@@ -114,8 +112,7 @@ export class ElastorGame {
   private readonly soundOffIcon: HTMLElement;
   private readonly zoomBtnEl: HTMLElement;
   private readonly bottomBarEl: HTMLElement;
-  private readonly swingLeftBtn: HTMLElement;
-  private readonly swingRightBtn: HTMLElement;
+  private readonly winchBtn: HTMLElement;
   private readonly diffButtons: HTMLButtonElement[];
 
   constructor() {
@@ -136,9 +133,9 @@ export class ElastorGame {
     this.hullMeterEl = document.getElementById('hull-meter')!;
     this.hullFillEl = document.getElementById('hull-fill')!;
     this.hullPctEl = document.getElementById('hull-pct')!;
-    this.fuelMeterEl = document.getElementById('fuel-meter')!;
-    this.fuelFillEl = document.getElementById('fuel-fill')!;
-    this.fuelPctEl = document.getElementById('fuel-pct')!;
+    this.batteryMeterEl = document.getElementById('battery-meter')!;
+    this.batteryFillEl = document.getElementById('battery-fill')!;
+    this.batteryPctEl = document.getElementById('battery-pct')!;
     this.hintBannerEl = document.getElementById('hint-banner')!;
     this.hintTextEl = document.getElementById('hint-text')!;
     this.toastEl = document.getElementById('toast')!;
@@ -152,8 +149,7 @@ export class ElastorGame {
     this.soundOffIcon = document.getElementById('sound-off-icon')!;
     this.zoomBtnEl = document.getElementById('zoom-btn')!;
     this.bottomBarEl = document.getElementById('bottom-bar')!;
-    this.swingLeftBtn = document.getElementById('swing-left-btn')!;
-    this.swingRightBtn = document.getElementById('swing-right-btn')!;
+    this.winchBtn = document.getElementById('winch-btn')!;
     this.diffButtons = Array.from(document.querySelectorAll('#difficulty-picker .diff-btn'));
 
     this.bestHeight = this.loadBestHeight();
@@ -241,41 +237,33 @@ export class ElastorGame {
     window.addEventListener('blur', () => {
       this.lmbHeld = false;
       this.rmbHeld = false;
-      this.keyLeftHeld = false;
-      this.keyRightHeld = false;
-      this.touchSwingLeft = false;
-      this.touchSwingRight = false;
+      this.keyWinchHeld = false;
+      this.touchWinchHeld = false;
       this.activeTouches.clear();
       this.activeTouchId = null;
       this.lastTwoFingerDist = null;
       this.lastTwoFingerAvgY = null;
-      this.swingLeftBtn.classList.remove('active');
-      this.swingRightBtn.classList.remove('active');
+      this.winchBtn.classList.remove('active');
     });
 
-    const bindSwingPad = (el: HTMLElement, side: 'L' | 'R') => {
-      const setHeld = (held: boolean) => {
-        if (side === 'L') this.touchSwingLeft = held;
-        else this.touchSwingRight = held;
-        el.classList.toggle('active', held);
-      };
-      el.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.sound.unlock();
-        el.setPointerCapture(e.pointerId);
-        setHeld(true);
-      });
-      el.addEventListener('pointerup', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setHeld(false);
-      });
-      el.addEventListener('pointercancel', () => setHeld(false));
-      el.addEventListener('lostpointercapture', () => setHeld(false));
+    const setTouchWinch = (held: boolean) => {
+      this.touchWinchHeld = held;
+      this.winchBtn.classList.toggle('active', held);
     };
-    bindSwingPad(this.swingLeftBtn, 'L');
-    bindSwingPad(this.swingRightBtn, 'R');
+    this.winchBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.sound.unlock();
+      this.winchBtn.setPointerCapture(e.pointerId);
+      setTouchWinch(true);
+    });
+    this.winchBtn.addEventListener('pointerup', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setTouchWinch(false);
+    });
+    this.winchBtn.addEventListener('pointercancel', () => setTouchWinch(false));
+    this.winchBtn.addEventListener('lostpointercapture', () => setTouchWinch(false));
 
     for (const btn of this.diffButtons) {
       btn.addEventListener('click', () => {
@@ -319,28 +307,30 @@ export class ElastorGame {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
-        this.keyLeftHeld = true;
-      } else if (e.code === 'KeyD' || e.code === 'ArrowRight') {
-        this.keyRightHeld = true;
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') {
+        this.keyWinchHeld = true;
+      } else if (e.code === 'Space') {
+        if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') {
+          this.sound.unlock();
+          this.initRun('TWO_LEGS');
+        } else {
+          e.preventDefault();
+          this.sound.unlock();
+          this.keyWinchHeld = true;
+        }
       } else if (e.code === 'Digit0') {
         this.setTargetZoom(1.0);
       } else if (e.code === 'KeyR' && this.phase !== 'TITLE') {
         this.initRun('TWO_LEGS');
-      } else if ((e.code === 'Space' || e.code === 'Enter') && this.phase === 'TITLE') {
-        this.sound.unlock();
-        this.initRun('TWO_LEGS');
-      } else if ((e.code === 'Space' || e.code === 'Enter') && this.phase === 'GAME_OVER') {
+      } else if (e.code === 'Enter' && (this.phase === 'TITLE' || this.phase === 'GAME_OVER')) {
         this.sound.unlock();
         this.initRun('TWO_LEGS');
       }
     });
 
     window.addEventListener('keyup', (e) => {
-      if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
-        this.keyLeftHeld = false;
-      } else if (e.code === 'KeyD' || e.code === 'ArrowRight') {
-        this.keyRightHeld = false;
+      if (e.code === 'KeyW' || e.code === 'ArrowUp' || e.code === 'Space') {
+        this.keyWinchHeld = false;
       }
     });
   }
@@ -363,7 +353,7 @@ export class ElastorGame {
   }
 
   private initRun(targetPhase: 'TITLE' | 'TWO_LEGS'): void {
-    this.world.reset(Date.now(), this.difficulty.bottlesPerChunk);
+    this.world.reset(Date.now(), this.difficulty.batteriesPerChunk);
     this.renderer.clearChunks();
 
     this.robot = {
@@ -376,8 +366,8 @@ export class ElastorGame {
       halfH: PHYSICS.ROBOT_HALF_H,
       hull: PHYSICS.MAX_HULL,
       maxHull: PHYSICS.MAX_HULL,
-      fuel: PHYSICS.MAX_FUEL,
-      maxFuel: PHYSICS.MAX_FUEL,
+      battery: PHYSICS.MAX_BATTERY,
+      maxBattery: PHYSICS.MAX_BATTERY,
       invulnTimer: 0,
       winceTimer: 0,
       blinkTimer: 2.2,
@@ -427,6 +417,7 @@ export class ElastorGame {
         willSnapInstantly: false,
         pendingNaturalLength: natL,
         stretchRatio: 1,
+        winchLoad: 0,
       },
       R: {
         id: 'R',
@@ -449,6 +440,7 @@ export class ElastorGame {
         willSnapInstantly: false,
         pendingNaturalLength: natR,
         stretchRatio: 1,
+        winchLoad: 0,
       },
     };
 
@@ -465,14 +457,13 @@ export class ElastorGame {
     this.lastTwoFingerAvgY = null;
     this.lmbHeld = false;
     this.rmbHeld = false;
-    this.touchSwingLeft = false;
-    this.touchSwingRight = false;
-    this.currentSwingInput = 0;
+    this.keyWinchHeld = false;
+    this.touchWinchHeld = false;
+    this.currentWinchActive = false;
     this.targetZoom = 1.0;
     this.currentZoom = 1.0;
     this.updateZoomUI();
-    this.swingLeftBtn.classList.remove('active');
-    this.swingRightBtn.classList.remove('active');
+    this.winchBtn.classList.remove('active');
     this.accumulator = 0;
 
     this.rollNextRopeLength();
@@ -535,12 +526,14 @@ export class ElastorGame {
     this.hullMeterEl.classList.toggle('low', hullPct < 30);
     this.hullMeterEl.classList.toggle('warn', hullPct >= 30 && hullPct < 60);
 
-    const fuelPct = Math.max(0, Math.min(100, (this.robot.fuel / this.robot.maxFuel) * 100));
-    this.fuelFillEl.style.width = `${fuelPct.toFixed(1)}%`;
-    this.fuelPctEl.textContent = `${Math.round(fuelPct)}%`;
-    this.fuelMeterEl.classList.toggle('low', fuelPct < 25);
-    this.swingLeftBtn.classList.toggle('empty', fuelPct <= 0.5);
-    this.swingRightBtn.classList.toggle('empty', fuelPct <= 0.5);
+    const batteryPct = Math.max(
+      0,
+      Math.min(100, (this.robot.battery / this.robot.maxBattery) * 100)
+    );
+    this.batteryFillEl.style.width = `${batteryPct.toFixed(1)}%`;
+    this.batteryPctEl.textContent = `${Math.round(batteryPct)}%`;
+    this.batteryMeterEl.classList.toggle('low', batteryPct < 25);
+    this.winchBtn.classList.toggle('empty', batteryPct <= 0.5);
   }
 
   /** Updates the circular rope health meters near the robot body + live stretch-health badge near crosshair */
@@ -963,22 +956,9 @@ export class ElastorGame {
     this.updateHint();
   }
 
-  private computeSwingInput(): number {
-    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') return 0;
-
-    let input = 0;
-    if (this.keyLeftHeld || this.touchSwingLeft) input -= 1;
-    if (this.keyRightHeld || this.touchSwingRight) input += 1;
-
-    if (input === 0 && this.rmbHeld && this.pointerInitialized) {
-      const worldAim = this.renderer.screenToWorld(this.pointerScreen.x, this.pointerScreen.y);
-      const dx = worldAim.x - this.robot.pos.x;
-      if (Math.abs(dx) > 0.14) {
-        input = Math.max(-1, Math.min(1, dx / 0.65));
-      }
-    }
-
-    return Math.max(-1, Math.min(1, input));
+  private isWinchRequested(): boolean {
+    if (this.phase === 'TITLE' || this.phase === 'GAME_OVER') return false;
+    return this.rmbHeld || this.keyWinchHeld || this.touchWinchHeld;
   }
 
   private fixedStep(dt: number): void {
@@ -994,27 +974,30 @@ export class ElastorGame {
       this.updateShootingAnimation(dt);
     }
 
-    const rawSwing = this.computeSwingInput();
-    if (this.swingSoundCooldown > 0) this.swingSoundCooldown -= dt;
-    if (this.emptyFuelCooldown > 0) this.emptyFuelCooldown -= dt;
+    const wantWinch = this.isWinchRequested();
+    const hasAttachedRope =
+      this.threads.L.status === 'ATTACHED' || this.threads.R.status === 'ATTACHED';
+    if (this.winchSoundCooldown > 0) this.winchSoundCooldown -= dt;
+    if (this.emptyBatteryCooldown > 0) this.emptyBatteryCooldown -= dt;
 
-    if (Math.abs(rawSwing) > 0.2) {
-      if (this.robot.fuel > 0) {
-        this.currentSwingInput = rawSwing;
-        if (this.swingSoundCooldown <= 0) {
-          this.sound.playSwingPulse();
-          this.swingSoundCooldown = 0.22;
+    if (wantWinch && hasAttachedRope) {
+      if (this.robot.battery > 0) {
+        this.currentWinchActive = true;
+        if (this.winchSoundCooldown <= 0) {
+          const avgLoad = Math.max(this.threads.L.winchLoad, this.threads.R.winchLoad);
+          this.sound.playWinchPulse(avgLoad);
+          this.winchSoundCooldown = 0.14;
         }
       } else {
-        this.currentSwingInput = 0;
-        if (this.emptyFuelCooldown <= 0) {
+        this.currentWinchActive = false;
+        if (this.emptyBatteryCooldown <= 0) {
           this.sound.playEmptyFuel();
-          this.showToast('THRUSTER FUEL EMPTY!', 'danger');
-          this.emptyFuelCooldown = 0.9;
+          this.showToast('BATTERY DEPLETED!', 'danger');
+          this.emptyBatteryCooldown = 0.9;
         }
       }
     } else {
-      this.currentSwingInput = 0;
+      this.currentWinchActive = false;
     }
 
     if (this.phase !== 'GAME_OVER') {
@@ -1023,8 +1006,8 @@ export class ElastorGame {
         this.threads,
         chunks,
         dt,
-        this.currentSwingInput,
-        this.difficulty.fuelBurnRate,
+        this.currentWinchActive,
+        this.difficulty.batteryBurnRate,
         this.phase !== 'TITLE',
         this.difficulty.fatigueMult,
         this.difficulty.maxExcessRatio
@@ -1060,20 +1043,20 @@ export class ElastorGame {
       }
 
       if (this.phase !== 'TITLE') {
-        const picked = collectFuelBottles(this.robot, chunks);
+        const picked = collectBatteryCells(this.robot, chunks);
         if (picked.length > 0) {
           for (const b of picked) {
             this.renderer.spawnBurst(
               { x: b.x, y: b.y },
               { x: 0, y: 1 },
-              COLORS.FUEL_LIQUID,
+              COLORS.BATTERY_CORE,
               18,
               2.5,
               7.5
             );
           }
           this.sound.playRefuel();
-          this.showToast(`+${picked.length * PHYSICS.FUEL_BOTTLE_AMOUNT}% THRUSTER FUEL`, 'fuel');
+          this.showToast(`+${picked.length * PHYSICS.BATTERY_CELL_AMOUNT}% BATTERY`, 'fuel');
           this.renderer.syncChunks(chunks);
         }
         this.updateVitalsHud();
@@ -1204,7 +1187,7 @@ export class ElastorGame {
       this.activeLeg,
       this.phase,
       this.currentAim,
-      this.currentSwingInput,
+      this.currentWinchActive,
       spineAheadX,
       this.currentZoom,
       rawDt,

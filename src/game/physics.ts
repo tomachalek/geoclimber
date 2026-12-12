@@ -1,8 +1,8 @@
 import { PHYSICS } from './constants';
 import type {
   AimPreview,
+  BatteryCell,
   CollisionEvent,
-  FuelBottle,
   LegId,
   PhysicsStepResult,
   RobotState,
@@ -324,19 +324,19 @@ export function computeAimPreview(
   };
 }
 
-export function collectFuelBottles(robot: RobotState, chunks: RockChunk[]): FuelBottle[] {
-  const collected: FuelBottle[] = [];
+export function collectBatteryCells(robot: RobotState, chunks: RockChunk[]): BatteryCell[] {
+  const collected: BatteryCell[] = [];
   for (const chunk of chunks) {
     if (chunk.yEnd < robot.pos.y - 3 || chunk.yStart > robot.pos.y + 3) continue;
-    for (const bottle of chunk.bottles) {
-      if (bottle.collected) continue;
-      const pickupR = robot.radius + bottle.radius + 0.16;
-      const dx = robot.pos.x - bottle.x;
-      const dy = robot.pos.y - bottle.y;
+    for (const cell of chunk.batteries) {
+      if (cell.collected) continue;
+      const pickupR = robot.radius + cell.radius + 0.16;
+      const dx = robot.pos.x - cell.x;
+      const dy = robot.pos.y - cell.y;
       if (dx * dx + dy * dy <= pickupR * pickupR) {
-        bottle.collected = true;
-        robot.fuel = Math.min(robot.maxFuel, robot.fuel + bottle.amount);
-        collected.push(bottle);
+        cell.collected = true;
+        robot.battery = Math.min(robot.maxBattery, robot.battery + cell.amount);
+        collected.push(cell);
       }
     }
   }
@@ -402,8 +402,8 @@ export function stepPhysics(
   threads: Record<LegId, ThreadState>,
   chunks: RockChunk[],
   dt: number,
-  swingInput = 0,
-  fuelBurnRate = 28,
+  winchActive = false,
+  batteryBurnRate = 24,
   tickRopeWear = true,
   fatigueMult = 1.0,
   maxExcessRatio = 1.85
@@ -411,13 +411,6 @@ export function stepPhysics(
   const collisions: CollisionEvent[] = [];
   const snaps: RopeSnapEvent[] = [];
   const subDt = dt / PHYSICS.SUBSTEPS;
-
-  const effectiveSwing =
-    Math.abs(swingInput) > 0.01 && robot.fuel > 0 ? Math.max(-1, Math.min(1, swingInput)) : 0;
-
-  if (effectiveSwing !== 0) {
-    robot.fuel = Math.max(0, robot.fuel - Math.abs(effectiveSwing) * fuelBurnRate * dt);
-  }
 
   if (robot.invulnTimer > 0) {
     robot.invulnTimer = Math.max(0, robot.invulnTimer - dt);
@@ -475,16 +468,17 @@ export function stepPhysics(
     let torque = 0;
 
     let attachedCount = 0;
-    let singleAttachedThread: ThreadState | null = null;
+    let totalWinchLoad = 0;
+    const motorPowered = winchActive && robot.battery > 0;
 
     for (const legId of ['L', 'R'] as const) {
       const thread = threads[legId];
       if (thread.status !== 'ATTACHED') {
         thread.stretchRatio = 0;
+        thread.winchLoad = 0;
         continue;
       }
       attachedCount++;
-      singleAttachedThread = thread;
 
       // Elastic bungee smoothly contracts back toward its natural initial length!
       if (thread.restLength > thread.naturalLength) {
@@ -501,6 +495,37 @@ export function stepPhysics(
       const dx = thread.anchor.x - socket.x;
       const dy = thread.anchor.y - socket.y;
       const dist = Math.hypot(dx, dy);
+
+      // Electric winch motor: physically shortens attached ropes against their current elastic tension!
+      // Near 180 deg opposing angles, both ropes fight each other, raising loadRatio -> slowing reel-in,
+      // draining battery rapidly, and straining rope durability without giving free vertical lift!
+      if (motorPowered) {
+        const currentStretch = Math.max(0, dist - thread.restLength);
+        const currentPull =
+          (thread.springK * currentStretch) / (1 + currentStretch * 0.085);
+        const loadRatio = Math.max(0, Math.min(1, currentPull / PHYSICS.WINCH_STALL_TENSION));
+        thread.winchLoad = loadRatio;
+        totalWinchLoad += loadRatio;
+
+        if (thread.naturalLength > PHYSICS.WINCH_MIN_LENGTH) {
+          // Real DC motor torque-speed droop under load
+          const spoolRate = PHYSICS.WINCH_MAX_SPEED * Math.max(0.08, 1 - 0.88 * loadRatio);
+          const deltaLen = spoolRate * subDt;
+          thread.naturalLength = Math.max(PHYSICS.WINCH_MIN_LENGTH, thread.naturalLength - deltaLen);
+          thread.restLength = Math.max(thread.naturalLength, thread.restLength - deltaLen);
+        }
+
+        if (tickRopeWear) {
+          const winchWear =
+            (PHYSICS.WINCH_BASE_ROPE_WEAR +
+              Math.pow(loadRatio, 1.75) * PHYSICS.WINCH_STRAIN_ROPE_WEAR) *
+            fatigueMult *
+            subDt;
+          thread.health = Math.max(0, thread.health - winchWear);
+        }
+      } else {
+        thread.winchLoad = 0;
+      }
 
       thread.stretchRatio = dist / Math.max(0.1, thread.naturalLength);
 
@@ -556,104 +581,40 @@ export function stepPhysics(
             thread.inStretchCycle = false;
             thread.peakCycleStretch = 0;
           }
-
-          if (thread.health <= 0) {
-            thread.status = 'DETACHED';
-            thread.isAbrading = false;
-            thread.abradePoint = null;
-            snaps.push({
-              legId,
-              reason: 'stretch',
-              point: {
-                x: (socket.x + thread.anchor.x) * 0.5,
-                y: (socket.y + thread.anchor.y) * 0.5,
-              },
-            });
-          }
         }
       } else if (thread.inStretchCycle && dist <= thread.naturalLength + 0.15) {
-        if (tickRopeWear && thread.peakCycleStretch > 0.32) {
+        if (tickRopeWear && thread.peakCycleStretch > 0.28) {
           const cycleWear = Math.min(
-            14,
-            (thread.peakCycleStretch - 0.22) * PHYSICS.STRETCH_CYCLE_PENALTY * fatigueMult
+            18,
+            (thread.peakCycleStretch - 0.2) * PHYSICS.STRETCH_CYCLE_PENALTY * fatigueMult
           );
           thread.health = Math.max(0, thread.health - cycleWear);
-          if (thread.health <= 0) {
-            thread.status = 'DETACHED';
-            snaps.push({
-              legId,
-              reason: 'stretch',
-              point: {
-                x: (socket.x + thread.anchor.x) * 0.5,
-                y: (socket.y + thread.anchor.y) * 0.5,
-              },
-            });
-          }
         }
         thread.inStretchCycle = false;
         thread.peakCycleStretch = 0;
       }
+
+      if (tickRopeWear && thread.health <= 0) {
+        thread.status = 'DETACHED';
+        thread.isAbrading = false;
+        thread.abradePoint = null;
+        thread.winchLoad = 0;
+        snaps.push({
+          legId,
+          reason: 'stretch',
+          point: {
+            x: (socket.x + thread.anchor.x) * 0.5,
+            y: (socket.y + thread.anchor.y) * 0.5,
+          },
+        });
+      }
     }
 
-    // Player-controlled thruster rope-swinging (works on BOTH 1 rope and 2 ropes!)
-    if (effectiveSwing !== 0) {
-      const clampedInput = effectiveSwing;
-
-      if (attachedCount === 1 && singleAttachedThread) {
-        const rx = robot.pos.x - singleAttachedThread.anchor.x;
-        const ry = robot.pos.y - singleAttachedThread.anchor.y;
-        const rLen = Math.hypot(rx, ry);
-
-        if (rLen > 0.25) {
-          let tx = -ry / rLen;
-          let ty = rx / rLen;
-          if (ry > 0.3) {
-            tx = 1;
-            ty = 0;
-          } else {
-            ty = Math.max(-0.55, Math.min(0.62, ty));
-            const tLen = Math.hypot(tx, ty) || 1;
-            tx /= tLen;
-            ty /= tLen;
-          }
-
-          const dirX = tx * clampedInput;
-          const dirY = ty * clampedInput;
-          const speedAlongDir = robot.vel.x * dirX + robot.vel.y * dirY;
-          const speedFactor = Math.max(
-            0.18,
-            1 - Math.max(0, speedAlongDir) / PHYSICS.SWING_MAX_SPEED
-          );
-
-          const thrust = PHYSICS.SWING_THRUST * speedFactor;
-          fx += dirX * thrust;
-          fy += dirY * thrust;
-          torque -= clampedInput * 1.15;
-        }
-      } else if (attachedCount === 2) {
-        const speedAlongX = robot.vel.x * Math.sign(clampedInput);
-        const speedFactor = Math.max(
-          0.25,
-          1 - Math.max(0, speedAlongX) / (PHYSICS.SWING_MAX_SPEED * 0.9)
-        );
-        const midX = (threads.L.anchor.x + threads.R.anchor.x) * 0.5;
-        const midY = (threads.L.anchor.y + threads.R.anchor.y) * 0.5;
-        const rx = robot.pos.x - midX;
-        const ry = robot.pos.y - midY;
-        const rLen = Math.hypot(rx, ry) || 1;
-        let tx = ry < -0.15 ? -ry / rLen : 1;
-        let ty = ry < -0.15 ? Math.max(-0.35, Math.min(0.45, rx / rLen)) : 0;
-        const tLen = Math.hypot(tx, ty) || 1;
-        tx /= tLen;
-        ty /= tLen;
-
-        const thrust = PHYSICS.SWING_THRUST * PHYSICS.SWING_TWO_ROPE_MULT * speedFactor;
-        fx += clampedInput * tx * thrust;
-        fy += clampedInput * ty * thrust;
-        torque -= clampedInput * 1.45;
-      } else {
-        fx += clampedInput * PHYSICS.SWING_THRUST * 0.45;
-      }
+    // Drain battery proportional to winch motor load (even if stalled at 180 deg!)
+    if (motorPowered && attachedCount > 0) {
+      const avgLoad = totalWinchLoad / attachedCount;
+      const drain = batteryBurnRate * (0.65 + 0.95 * avgLoad) * subDt;
+      robot.battery = Math.max(0, robot.battery - drain);
     }
 
     fx -= robot.vel.x * PHYSICS.LINEAR_DRAG;

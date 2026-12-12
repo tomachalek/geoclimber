@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PHYSICS } from '../constants';
 import {
-  collectFuelBottles,
+  collectBatteryCells,
   computeAimPreview,
   computeInitialStretchDamage,
   computeRopeMaterial,
@@ -23,8 +23,8 @@ function makeRobot(x = 0, y = 0.25): RobotState {
     halfH: PHYSICS.ROBOT_HALF_H,
     hull: PHYSICS.MAX_HULL,
     maxHull: PHYSICS.MAX_HULL,
-    fuel: PHYSICS.MAX_FUEL,
-    maxFuel: PHYSICS.MAX_FUEL,
+    battery: PHYSICS.MAX_BATTERY,
+    maxBattery: PHYSICS.MAX_BATTERY,
     invulnTimer: 0,
     winceTimer: 0,
     blinkTimer: 2,
@@ -63,6 +63,7 @@ function makeThread(
     willSnapInstantly: false,
     pendingNaturalLength: naturalLength,
     stretchRatio: 1,
+    winchLoad: 0,
   };
 }
 
@@ -99,8 +100,8 @@ describe('WorldGenerator', () => {
       }
     }
 
-    const totalBottles = chunks.reduce((acc, c) => acc + c.bottles.length, 0);
-    expect(totalBottles).toBeGreaterThanOrEqual(4);
+    const totalBatteries = chunks.reduce((acc, c) => acc + c.batteries.length, 0);
+    expect(totalBatteries).toBeGreaterThanOrEqual(4);
   });
 });
 
@@ -147,11 +148,11 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
     };
     // Let initial gravity sag settle first
     for (let i = 0; i < 60; i++) {
-      stepPhysics(calmBot, calmThreads, [], PHYSICS.FIXED_DT, 0, 28, false);
+      stepPhysics(calmBot, calmThreads, [], PHYSICS.FIXED_DT, false, 24, false);
     }
     const healthBeforeWait = calmThreads.L.health;
     for (let i = 0; i < 180; i++) {
-      stepPhysics(calmBot, calmThreads, [], PHYSICS.FIXED_DT, 0, 28, true);
+      stepPhysics(calmBot, calmThreads, [], PHYSICS.FIXED_DT, false, 24, true);
     }
     expect(calmThreads.L.health).toBe(healthBeforeWait);
 
@@ -163,7 +164,7 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
       R: makeThread('R', 0.5, 4.0, 2.6, 2.6, 100),
     };
     for (let i = 0; i < 90; i++) {
-      stepPhysics(dropBot, dropThreads, [], PHYSICS.FIXED_DT, 0, 28, true, 1.0, 1.85);
+      stepPhysics(dropBot, dropThreads, [], PHYSICS.FIXED_DT, false, 24, true, 1.0, 1.85);
     }
     expect(dropThreads.R.health).toBeLessThan(95);
 
@@ -176,7 +177,7 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
       rightPoints: [],
       islands: [],
       spikeTips: [],
-      bottles: [],
+      batteries: [],
       biomeIndex: 0,
       segments: [{ ax: -0.5, ay: 2.5, bx: 1.5, by: 2.5, nx: 0, ny: -1, isSpikeEdge: false }],
     };
@@ -218,7 +219,7 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
       rightPoints: [],
       islands: [],
       spikeTips: [],
-      bottles: [],
+      batteries: [],
       biomeIndex: 0,
       segments: [{ ax: -5, ay: 12, bx: 5, by: 12, nx: 0, ny: -1, isSpikeEdge: false }],
     };
@@ -236,7 +237,7 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
       rightPoints: [],
       islands: [],
       spikeTips: [],
-      bottles: [],
+      batteries: [],
       biomeIndex: 0,
       segments: [{ ax: 2.0, ay: -5, bx: 2.0, by: 5, nx: -1, ny: 0, isSpikeEdge: false }],
     };
@@ -261,44 +262,49 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
     expect(hardBot.hull).toBeLessThan(PHYSICS.MAX_HULL - 20);
   });
 
-  it('thruster swings on both 1 rope and 2 ropes, stops on 0 fuel, and refills on bottle pickup', () => {
+  it('electric winch hoists cleanly at sharp V-angle, stalls & drains battery/rope health near 180 deg, and recharges on battery pickup', () => {
+    // 1. Sharp V-angle: ropes anchored high above (-1.6, 4.5) and (+1.6, 4.5)
+    const vBot = makeRobot(0, 0);
+    const vThreads: Record<LegId, ThreadState> = {
+      L: makeThread('L', -1.6, 4.5, 4.4, 4.4, 100),
+      R: makeThread('R', 1.6, 4.5, 4.4, 4.4, 100),
+    };
+    for (let i = 0; i < 40; i++) stepPhysics(vBot, vThreads, [], PHYSICS.FIXED_DT, false, 24, false);
+    const vStartY = vBot.pos.y;
+    for (let i = 0; i < 75; i++) {
+      stepPhysics(vBot, vThreads, [], PHYSICS.FIXED_DT, true, 24, true, 1.0, 1.85);
+    }
+    const vLift = vBot.pos.y - vStartY;
+
+    // 2. Near-180 deg opposing taut anchors: (-4.2, 0.2) and (+4.2, 0.2) already stretched nearly horizontal
+    const flatBot = makeRobot(0, 0);
+    const flatThreads: Record<LegId, ThreadState> = {
+      L: makeThread('L', -4.2, 0.2, 2.2, 2.2, 100),
+      R: makeThread('R', 4.2, 0.2, 2.2, 2.2, 100),
+    };
+    for (let i = 0; i < 40; i++) stepPhysics(flatBot, flatThreads, [], PHYSICS.FIXED_DT, false, 24, false);
+    const flatStartY = flatBot.pos.y;
+    for (let i = 0; i < 75; i++) {
+      stepPhysics(flatBot, flatThreads, [], PHYSICS.FIXED_DT, true, 24, true, 1.0, 1.85);
+    }
+    const flatLift = flatBot.pos.y - flatStartY;
+
+    // Sharp V-angle gives strong upward hoist; near-180 deg yields far less lift while draining battery & rope durability harder!
+    expect(vLift).toBeGreaterThan(1.4);
+    expect(vLift).toBeGreaterThan(flatLift + 1.0);
+    expect(flatBot.battery).toBeLessThan(vBot.battery);
+    expect(flatThreads.L.health).toBeLessThan(vThreads.L.health);
+
+    // 3. Battery powerup pickup recharges winch battery
     const gen = new WorldGenerator(42, 2);
-    const chunks = gen.ensureChunksForY(-18, 36);
-
-    const bot1 = makeRobot(0, 0);
-    const th1: Record<LegId, ThreadState> = {
-      L: { ...makeThread('L', 0, 0, 1), status: 'DETACHED' },
-      R: makeThread('R', 0, 3.5, 3.3, 3.3, 100),
-    };
-    let maxX1 = 0;
-    for (let i = 0; i < 40; i++) {
-      stepPhysics(bot1, th1, chunks, PHYSICS.FIXED_DT, 1, 25);
-      maxX1 = Math.max(maxX1, bot1.pos.x);
-    }
-    expect(maxX1).toBeGreaterThan(1.8);
-    expect(bot1.fuel).toBeLessThan(PHYSICS.MAX_FUEL);
-
-    const bot2 = makeRobot(0, 0.25);
-    const th2: Record<LegId, ThreadState> = {
-      L: makeThread('L', -3.5, 2.5, 3.5, 3.5, 100),
-      R: makeThread('R', 3.5, 2.5, 3.5, 3.5, 100),
-    };
-    for (let i = 0; i < 30; i++) stepPhysics(bot2, th2, chunks, PHYSICS.FIXED_DT, 0);
-    const baseX = bot2.pos.x;
-    let maxDelta = 0;
-    for (let i = 0; i < 45; i++) {
-      stepPhysics(bot2, th2, chunks, PHYSICS.FIXED_DT, 1, 25);
-      maxDelta = Math.max(maxDelta, bot2.pos.x - baseX);
-    }
-    expect(maxDelta).toBeGreaterThan(0.75);
-
-    const bottle = chunks.flatMap((c) => c.bottles)[0];
-    expect(bottle).toBeDefined();
-    bot1.fuel = 0;
-    bot1.pos.x = bottle.x;
-    bot1.pos.y = bottle.y;
-    const picked = collectFuelBottles(bot1, chunks);
+    const chunks = gen.ensureChunksForY(0, 36);
+    const cell = chunks.flatMap((c) => c.batteries)[0];
+    expect(cell).toBeDefined();
+    vBot.battery = 10;
+    vBot.pos.x = cell.x;
+    vBot.pos.y = cell.y;
+    const picked = collectBatteryCells(vBot, chunks);
     expect(picked.length).toBe(1);
-    expect(bot1.fuel).toBe(PHYSICS.FUEL_BOTTLE_AMOUNT);
+    expect(vBot.battery).toBe(10 + PHYSICS.BATTERY_CELL_AMOUNT);
   });
 });

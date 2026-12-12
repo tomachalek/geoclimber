@@ -13,10 +13,12 @@ export interface DifficultyConfig {
   subtitle: string;
   /** Max stretch excess ratio ((dist - naturalLen) / naturalLen) before instant snap */
   maxExcessRatio: number;
-  /** Multiplier on dynamic stretch-cycle fatigue damage */
+  /** Multiplier on dynamic stretch-cycle & winch strain fatigue damage */
   fatigueMult: number;
-  fuelBurnRate: number;
-  bottlesPerChunk: number;
+  /** Base battery drain per second when running the winch motor */
+  batteryBurnRate: number;
+  /** Battery powerups spawned per vertical chunk */
+  batteriesPerChunk: number;
 }
 
 export type PlayPhase =
@@ -26,7 +28,7 @@ export type PlayPhase =
   | 'SHOOTING'
   | 'GAME_OVER';
 
-export interface FuelBottle {
+export interface BatteryCell {
   id: number;
   x: number;
   y: number;
@@ -65,7 +67,7 @@ export interface RockChunk {
   islands: Vec2[][];
   segments: RockSegment[];
   spikeTips: SpikeTip[];
-  bottles: FuelBottle[];
+  batteries: BatteryCell[];
   biomeIndex: number;
 }
 
@@ -108,6 +110,8 @@ export interface ThreadState {
   pendingNaturalLength: number;
   /** Current stretch ratio (dist / naturalLength) */
   stretchRatio: number;
+  /** Current winch motor load ratio (0..1) for visual/audio strain feedback */
+  winchLoad: number;
 }
 
 export interface RobotState {
@@ -120,8 +124,8 @@ export interface RobotState {
   halfH: number;
   hull: number;
   maxHull: number;
-  fuel: number;
-  maxFuel: number;
+  battery: number;
+  maxBattery: number;
   invulnTimer: number;
   winceTimer: number;
   blinkTimer: number;

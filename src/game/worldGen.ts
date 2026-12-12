@@ -1,5 +1,5 @@
 import { BIOMES, PHYSICS } from './constants';
-import type { FuelBottle, RockChunk, RockSegment, SpikeTip, Vec2 } from './types';
+import type { BatteryCell, RockChunk, RockSegment, SpikeTip, Vec2 } from './types';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -48,22 +48,22 @@ export class WorldGenerator {
   private macroCurveDir: -1 | 1 = 1;
   private macroCurveRemaining = 2;
   private macroCenterX = 0;
-  private bottlesPerChunk = 2;
-  private nextBottleId = 1;
+  private batteriesPerChunk = 2;
+  private nextBatteryId = 1;
 
-  constructor(seed = Date.now(), bottlesPerChunk = 2) {
+  constructor(seed = Date.now(), batteriesPerChunk = 2) {
     this.seed = seed >>> 0;
-    this.bottlesPerChunk = bottlesPerChunk;
+    this.batteriesPerChunk = batteriesPerChunk;
     this.initSpine();
   }
 
-  public reset(seed = Date.now(), bottlesPerChunk = this.bottlesPerChunk): void {
+  public reset(seed = Date.now(), batteriesPerChunk = this.batteriesPerChunk): void {
     this.seed = seed >>> 0;
-    this.bottlesPerChunk = bottlesPerChunk;
+    this.batteriesPerChunk = batteriesPerChunk;
     this.chunks.clear();
     this.lastLeftTop = null;
     this.lastRightTop = null;
-    this.nextBottleId = 1;
+    this.nextBatteryId = 1;
     this.initSpine();
   }
 
@@ -228,9 +228,9 @@ export class WorldGenerator {
       this.extractIslandGeometry(poly, segments, spikeTips);
     }
 
-    const bottles =
+    const batteries =
       chunkIdx >= 0
-        ? this.spawnFuelBottles(yStart, yEnd, leftPoints, rightPoints, segments, rng)
+        ? this.spawnBatteryCells(yStart, yEnd, leftPoints, rightPoints, segments, rng)
         : [];
 
     const biomeIndex = Math.max(0, Math.floor(Math.max(0, yStart) / 36)) % BIOMES.length;
@@ -244,24 +244,24 @@ export class WorldGenerator {
       islands,
       segments,
       spikeTips,
-      bottles,
+      batteries,
       biomeIndex,
     };
   }
 
-  private spawnFuelBottles(
+  private spawnBatteryCells(
     yStart: number,
     yEnd: number,
     leftPts: Vec2[],
     rightPts: Vec2[],
     segments: RockSegment[],
     rng: () => number
-  ): FuelBottle[] {
-    const bottles: FuelBottle[] = [];
-    const count = this.bottlesPerChunk;
+  ): BatteryCell[] {
+    const batteries: BatteryCell[] = [];
+    const count = this.batteriesPerChunk;
     const minY = Math.max(yStart + 2.2, 6.0);
     const maxY = yEnd - 2.0;
-    if (maxY <= minY || count <= 0) return bottles;
+    if (maxY <= minY || count <= 0) return batteries;
 
     const bandH = (maxY - minY) / count;
     const minRockClearSq = 1.25 * 1.25;
@@ -277,7 +277,6 @@ export class WorldGenerator {
         const span = rx - lx;
         if (span < 3.0) continue;
 
-        // Place temptingly in the open passage or slightly tucked near a cove
         const frac = 0.24 + rng() * 0.52;
         const x = lx + span * frac;
 
@@ -290,12 +289,12 @@ export class WorldGenerator {
           }
         }
         if (clear) {
-          bottles.push({
-            id: this.nextBottleId++,
+          batteries.push({
+            id: this.nextBatteryId++,
             x,
             y,
-            radius: PHYSICS.FUEL_BOTTLE_RADIUS,
-            amount: PHYSICS.FUEL_BOTTLE_AMOUNT,
+            radius: PHYSICS.BATTERY_CELL_RADIUS,
+            amount: PHYSICS.BATTERY_CELL_AMOUNT,
             collected: false,
             phase: rng() * Math.PI * 2,
           });
@@ -304,7 +303,7 @@ export class WorldGenerator {
       }
     }
 
-    return bottles;
+    return batteries;
   }
 
   private buildMountainWall(

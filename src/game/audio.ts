@@ -174,26 +174,27 @@ export class SoundEngine {
     osc2.stop(now + 0.27);
   }
 
-  /** Soft kinetic thruster puff when pumping swing momentum */
-  public playSwingPulse(): void {
+  /** Electric winch motor whir pulse — pitch drops and strains under high load (e.g. near 180 deg) */
+  public playWinchPulse(loadRatio: number): void {
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
+    const load = Math.max(0, Math.min(1, loadRatio));
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(145, now);
-    osc.frequency.exponentialRampToValueAtTime(240, now + 0.08);
-    osc.frequency.exponentialRampToValueAtTime(120, now + 0.14);
+    osc.type = load > 0.65 ? 'sawtooth' : 'triangle';
+    const baseFreq = 250 - load * 115; // drops from 250Hz free-spin down to 135Hz straining stall!
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.linearRampToValueAtTime(baseFreq * (load > 0.65 ? 0.92 : 1.08), now + 0.11);
 
-    gain.gain.setValueAtTime(0.06, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    gain.gain.setValueAtTime(0.055 + load * 0.025, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.16);
+    osc.stop(now + 0.13);
   }
 
   /** Bubbly rising chime when picking up a fuel canister */

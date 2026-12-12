@@ -3,7 +3,7 @@ import { BIOMES, COLORS, PHYSICS } from './constants';
 import { getSocketWorldPos } from './physics';
 import type {
   AimPreview,
-  FuelBottle,
+  BatteryCell,
   LegId,
   PlayPhase,
   RobotState,
@@ -248,12 +248,10 @@ export class GameRenderer {
   private readonly rightEyeGroup = new THREE.Group();
   private readonly leftPupil = new THREE.Group();
   private readonly rightPupil = new THREE.Group();
-  private readonly leftJetMesh: THREE.Mesh;
-  private readonly rightJetMesh: THREE.Mesh;
   private readonly sampleBottleGroup = new THREE.Group();
   private readonly bioCoreMesh: THREE.Mesh;
   private sampleSwayAngle = 0;
-  private jetParticleCooldown = 0;
+  private winchSparkCooldown = 0;
   private abradeSparkCooldown = 0;
 
   // Elastic threads
@@ -348,8 +346,6 @@ export class GameRenderer {
     this.rightPodRingMat = robotMats.rightRingMat;
     this.activeHalo = robotMats.activeHalo;
     this.antennaTipMat = robotMats.antennaTipMat;
-    this.leftJetMesh = robotMats.leftJetMesh;
-    this.rightJetMesh = robotMats.rightJetMesh;
     this.bioCoreMesh = robotMats.bioCoreMesh;
     this.scene.add(this.robotGroup);
 
@@ -525,12 +521,12 @@ export class GameRenderer {
         this.scene.add(meshGroup);
       }
 
-      for (const bottle of chunk.bottles) {
-        if (!bottle.collected) {
-          activeBottleIds.add(bottle.id);
-          if (!this.bottleMeshes.has(bottle.id)) {
-            const bMesh = this.buildBottleMesh(bottle);
-            this.bottleMeshes.set(bottle.id, bMesh);
+      for (const cell of chunk.batteries) {
+        if (!cell.collected) {
+          activeBottleIds.add(cell.id);
+          if (!this.bottleMeshes.has(cell.id)) {
+            const bMesh = this.buildBatteryMesh(cell);
+            this.bottleMeshes.set(cell.id, bMesh);
             this.scene.add(bMesh);
           }
         }
@@ -546,43 +542,49 @@ export class GameRenderer {
     }
   }
 
-  private buildBottleMesh(bottle: FuelBottle): THREE.Group {
+  private buildBatteryMesh(cell: BatteryCell): THREE.Group {
     const g = new THREE.Group();
-    g.position.set(bottle.x, bottle.y, 0.08);
-    g.userData = { baseY: bottle.y, phase: bottle.phase };
+    g.position.set(cell.x, cell.y, 0.08);
+    g.userData = { baseY: cell.y, phase: cell.phase };
 
     const capMat = new THREE.MeshStandardMaterial({
       color: 0x334155,
       roughness: 0.35,
+      metalness: 0.72,
+    });
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0xa7f3d0,
+      emissive: COLORS.BATTERY_CORE,
+      emissiveIntensity: 1.4,
+      roughness: 0.15,
+      metalness: 0.12,
+    });
+    const terminalMat = new THREE.MeshStandardMaterial({
+      color: 0xfde68a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.9,
+      roughness: 0.25,
       metalness: 0.7,
     });
-    const liquidMat = new THREE.MeshStandardMaterial({
-      color: 0xa7f3d0,
-      emissive: COLORS.FUEL_LIQUID,
-      emissiveIntensity: 1.35,
-      roughness: 0.15,
-      metalness: 0.1,
-    });
 
-    // Pressurized fuel cell cylinder
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.54, 10), liquidMat);
+    // Battery power cell cylinder + metallic + terminal cap
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.5, 10), coreMat);
     g.add(body);
 
-    const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.21, 0.14, 10), capMat);
-    topCap.position.y = 0.32;
+    const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.1, 10), capMat);
+    topCap.position.y = 0.29;
     g.add(topCap);
 
-    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.1, 8), capMat);
-    nozzle.position.y = 0.42;
-    g.add(nozzle);
+    const terminal = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.09, 8), terminalMat);
+    terminal.position.y = 0.38;
+    g.add(terminal);
 
-    const bottomCap = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.18, 0.12, 10), capMat);
-    bottomCap.position.y = -0.3;
+    const bottomCap = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.1, 10), capMat);
+    bottomCap.position.y = -0.29;
     g.add(bottomCap);
 
-    // Glowing halo ring around canister so it stands out against dark rock
     const haloMat = new THREE.MeshBasicMaterial({
-      color: COLORS.FUEL_GLOW,
+      color: COLORS.BATTERY_GLOW,
       transparent: true,
       opacity: 0.55,
       side: THREE.DoubleSide,
@@ -590,7 +592,6 @@ export class GameRenderer {
     const halo = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.49, 20), haloMat);
     g.add(halo);
 
-    // Slight tilt for iconic canister silhouette
     g.rotation.z = -0.18;
     return g;
   }
@@ -609,7 +610,7 @@ export class GameRenderer {
     activeLeg: LegId,
     phase: PlayPhase,
     aim: AimPreview | null,
-    swingInput: number,
+    winchActive: boolean,
     spineAheadX: number,
     zoomLevel: number,
     dt: number,
@@ -668,8 +669,8 @@ export class GameRenderer {
     this.backWallGroup.position.x = Math.floor(this.camPos.x / 6.8) * 6.8;
     this.backWallGroup.position.y = Math.floor(this.camPos.y / 12) * 12;
 
-    // 3. Update cute robot transform, expressive face & swing thrusters
-    this.updateRobotVisual(robot, activeLeg, phase, aim, swingInput, dt, time);
+    // 3. Update cute robot transform, expressive face & winch motor FX
+    this.updateRobotVisual(robot, threads, activeLeg, phase, aim, winchActive, dt, time);
 
     // 4. Update elastic spider threads (active leg vivid pink, merged amber, fraying sparks!)
     const sockL = getSocketWorldPos(robot, 'L');
@@ -767,8 +768,6 @@ export class GameRenderer {
     rightRingMat: THREE.MeshStandardMaterial;
     activeHalo: THREE.Mesh;
     antennaTipMat: THREE.MeshStandardMaterial;
-    leftJetMesh: THREE.Mesh;
-    rightJetMesh: THREE.Mesh;
     bioCoreMesh: THREE.Mesh;
   } {
     // Rounded chamfered box body
@@ -986,38 +985,6 @@ export class GameRenderer {
     activeHalo.position.set(PHYSICS.SOCKET_L.x - 0.1, PHYSICS.SOCKET_L.y, 0.45);
     this.robotGroup.add(activeHalo);
 
-    // Cute lower side swing-thruster nozzles & plasma jet cones
-    const nozzleGeo = new THREE.CylinderGeometry(0.08, 0.11, 0.14, 10);
-    nozzleGeo.rotateZ(Math.PI / 2);
-    const leftNozzle = new THREE.Mesh(nozzleGeo, trimMat);
-    leftNozzle.position.set(-w / 2 - 0.06, -0.22, 0);
-    this.robotGroup.add(leftNozzle);
-
-    const rightNozzle = new THREE.Mesh(nozzleGeo, trimMat);
-    rightNozzle.position.set(w / 2 + 0.06, -0.22, 0);
-    this.robotGroup.add(rightNozzle);
-
-    const jetMat = new THREE.MeshBasicMaterial({
-      color: 0x67e8f9,
-      transparent: true,
-      opacity: 0.9,
-    });
-    const leftJetGeo = new THREE.ConeGeometry(0.11, 0.56, 8);
-    leftJetGeo.rotateZ(Math.PI / 2);
-    leftJetGeo.translate(-0.28, 0, 0);
-    const leftJetMesh = new THREE.Mesh(leftJetGeo, jetMat);
-    leftJetMesh.position.set(-w / 2 - 0.1, -0.22, 0);
-    leftJetMesh.visible = false;
-    this.robotGroup.add(leftJetMesh);
-
-    const rightJetGeo = new THREE.ConeGeometry(0.11, 0.56, 8);
-    rightJetGeo.rotateZ(-Math.PI / 2);
-    rightJetGeo.translate(0.28, 0, 0);
-    const rightJetMesh = new THREE.Mesh(rightJetGeo, jetMat);
-    rightJetMesh.position.set(w / 2 + 0.1, -0.22, 0);
-    rightJetMesh.visible = false;
-    this.robotGroup.add(rightJetMesh);
-
     return {
       bodyMat,
       leftRing,
@@ -1026,8 +993,6 @@ export class GameRenderer {
       rightRingMat,
       activeHalo,
       antennaTipMat,
-      leftJetMesh,
-      rightJetMesh,
       bioCoreMesh,
     };
   }
@@ -1271,10 +1236,11 @@ export class GameRenderer {
 
   private updateRobotVisual(
     robot: RobotState,
+    threads: Record<LegId, ThreadState>,
     activeLeg: LegId,
     phase: PlayPhase,
     aim: AimPreview | null,
-    swingInput: number,
+    winchActive: boolean,
     dt: number,
     time: number
   ): void {
@@ -1389,35 +1355,42 @@ export class GameRenderer {
     this.leftEyeGroup.scale.set(eyeScaleX, eyeScaleY, 1);
     this.rightEyeGroup.scale.set(eyeScaleX, eyeScaleY, 1);
 
-    // Side kinetic swing-thruster visual FX (fires opposite to push direction!)
-    const pumpingRight = swingInput > 0.1 && phase !== 'TITLE' && phase !== 'GAME_OVER';
-    const pumpingLeft = swingInput < -0.1 && phase !== 'TITLE' && phase !== 'GAME_OVER';
+    // Electric winch motor spool FX at attached shoulder sockets!
+    const winchingNow =
+      winchActive && robot.battery > 0 && phase !== 'TITLE' && phase !== 'GAME_OVER';
+    this.winchSparkCooldown -= dt;
+    if (winchingNow) {
+      if (threads.L.status === 'ATTACHED') {
+        this.leftPodRingMat.emissive.setHex(
+          threads.L.winchLoad > 0.72 ? COLORS.WARN_ROPE : COLORS.WINCH_GLOW
+        );
+        this.leftPodRingMat.emissiveIntensity = 2.0 + Math.sin(time * 32) * 0.5;
+      }
+      if (threads.R.status === 'ATTACHED') {
+        this.rightPodRingMat.emissive.setHex(
+          threads.R.winchLoad > 0.72 ? COLORS.WARN_ROPE : COLORS.WINCH_GLOW
+        );
+        this.rightPodRingMat.emissiveIntensity = 2.0 + Math.sin(time * 32) * 0.5;
+      }
 
-    this.leftJetMesh.visible = pumpingRight;
-    this.rightJetMesh.visible = pumpingLeft;
-
-    const flicker = 0.8 + Math.sin(time * 52) * 0.28;
-    if (pumpingRight) {
-      this.leftJetMesh.scale.set(flicker, 0.9 + Math.sin(time * 40) * 0.15, 1);
-    }
-    if (pumpingLeft) {
-      this.rightJetMesh.scale.set(flicker, 0.9 + Math.sin(time * 40) * 0.15, 1);
-    }
-
-    this.jetParticleCooldown -= dt;
-    if ((pumpingRight || pumpingLeft) && this.jetParticleCooldown <= 0) {
-      this.jetParticleCooldown = 0.045;
-      const side = pumpingRight ? -1 : 1; // exhaust shoots out opposite side
-      const c = Math.cos(robot.angle);
-      const s = Math.sin(robot.angle);
-      const lx = side * (PHYSICS.ROBOT_HALF_W + 0.15);
-      const ly = -0.22;
-      const worldJetPos = {
-        x: robot.pos.x + lx * c - ly * s,
-        y: robot.pos.y + lx * s + ly * c,
-      };
-      const exhaustNormal = { x: side * c, y: side * s };
-      this.spawnBurst(worldJetPos, exhaustNormal, 0x67e8f9, 2, 3.0, 6.2);
+      if (this.winchSparkCooldown <= 0) {
+        this.winchSparkCooldown = 0.06;
+        for (const legId of ['L', 'R'] as const) {
+          const th = threads[legId];
+          if (th.status === 'ATTACHED') {
+            const sock = getSocketWorldPos(robot, legId);
+            const straining = th.winchLoad > 0.7;
+            this.spawnBurst(
+              sock,
+              { x: legId === 'L' ? -1 : 1, y: 0.4 },
+              straining ? COLORS.WARN_ROPE : COLORS.WINCH_GLOW,
+              straining ? 3 : 1,
+              1.6,
+              4.8
+            );
+          }
+        }
+      }
     }
   }
 
