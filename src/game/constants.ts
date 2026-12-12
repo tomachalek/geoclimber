@@ -75,53 +75,73 @@ export const PHYSICS = {
   // World dimensions
   SHAFT_BASE_HALF_WIDTH: 5.6,
   CHUNK_HEIGHT: 18,
-  ABYSS_DROP_LIMIT: 11.5,
+  ABYSS_DROP_LIMIT: 14.5,
+
+  // Rising volcanic magma filling the borehole
+  LAVA_START_Y: -9.5,
+  /** Smooth ramp-up grace time (seconds) at start of run before full rise speed */
+  LAVA_GRACE_SECONDS: 4.5,
+  /** Above this vertical lead, lava gently speeds up so players can't idle forever */
+  LAVA_CATCHUP_GAP: 22.0,
+  LAVA_MAX_CATCHUP_MULT: 1.45,
+  /** Lava stops just below the surface borehole rim so it never floods the tent */
+  LAVA_SURFACE_MARGIN: 1.35,
+  /** Hull damage per second when grazing the lava surface */
+  LAVA_SURFACE_DPS: 52.0,
+  /** Hull damage per second when deeply submerged in magma */
+  LAVA_DEEP_DPS: 115.0,
+  /** Rope health burned per second when its anchor is submerged in lava */
+  LAVA_ROPE_BURN_DPS: 42.0,
 } as const;
 
 export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
   rookie: {
     id: 'rookie',
     label: 'ROOKIE',
-    subtitle: '50m climb • very gentle',
+    subtitle: '50m • gentle • slow lava',
     targetHeight: 50,
     maxExcessRatio: 3.45,
     fatigueMult: 0.45,
     wallDamageMult: 0.58,
     batteryBurnRate: 13,
     batteriesPerChunk: 3,
+    lavaRiseSpeed: 0.28,
   },
   easy: {
     id: 'easy',
     label: 'CADET',
-    subtitle: '70m climb • durable elastic',
+    subtitle: '70m • durable • steady lava',
     targetHeight: 70,
     maxExcessRatio: 2.79,
     fatigueMult: 0.72,
     wallDamageMult: 1.0,
     batteryBurnRate: 18,
     batteriesPerChunk: 2,
+    lavaRiseSpeed: 0.38,
   },
   normal: {
     id: 'normal',
     label: 'GEOLOGIST',
-    subtitle: '95m climb • balanced',
+    subtitle: '95m • balanced • rising lava',
     targetHeight: 95,
     maxExcessRatio: 2.29,
     fatigueMult: 1.0,
     wallDamageMult: 1.0,
     batteryBurnRate: 24,
     batteriesPerChunk: 2,
+    lavaRiseSpeed: 0.48,
   },
   hard: {
     id: 'hard',
     label: 'ABYSSAL',
-    subtitle: '125m climb • brittle elastic',
+    subtitle: '125m • brittle • fast lava',
     targetHeight: 125,
     maxExcessRatio: 1.86,
     fatigueMult: 1.35,
     wallDamageMult: 1.0,
     batteryBurnRate: 31,
     batteriesPerChunk: 1,
+    lavaRiseSpeed: 0.62,
   },
 };
 
@@ -143,6 +163,10 @@ export const COLORS = {
   BATTERY_CORE: 0xf59e0b,
   /** Bioluminescent biological sample inside robot's bottom flask */
   BIO_SAMPLE: 0x4ade80,
+  /** Molten volcanic lava palette */
+  LAVA_CORE: 0xff5a1f,
+  LAVA_BRIGHT: 0xffd166,
+  LAVA_DARK: 0x3b0a04,
   ROBOT_BODY: 0xeaf1fa,
   ROBOT_TRIM: 0x334155,
   ROBOT_VISOR: 0x0b1220,

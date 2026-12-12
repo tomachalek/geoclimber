@@ -279,6 +279,46 @@ body,
   color: var(--gold);
 }
 
+.lava-pill {
+  border-color: rgba(255, 107, 43, 0.35);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.lava-pill .stat-value {
+  color: #fb923c;
+}
+
+.lava-pill.warn {
+  border-color: rgba(251, 146, 60, 0.8);
+  background: rgba(52, 20, 10, 0.86);
+  box-shadow: 0 0 14px rgba(255, 90, 31, 0.32);
+}
+
+.lava-pill.warn .stat-value {
+  color: #fdba74;
+}
+
+.lava-pill.danger {
+  border-color: rgba(244, 63, 94, 0.95);
+  background: rgba(74, 14, 18, 0.92);
+  box-shadow: 0 0 18px rgba(255, 68, 28, 0.6);
+  animation: lavaPillPulse 0.55s ease-in-out infinite;
+}
+
+.lava-pill.danger .stat-value {
+  color: #fda4af;
+}
+
+@keyframes lavaPillPulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
 .strata-pill {
   background: rgba(14, 19, 30, 0.7);
   border: 1px solid rgba(255, 255, 255, 0.09);

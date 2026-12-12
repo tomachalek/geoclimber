@@ -23,6 +23,8 @@ export interface DifficultyConfig {
   batteryBurnRate: number;
   /** Battery powerups spawned per vertical chunk */
   batteriesPerChunk: number;
+  /** Base upward speed (meters/sec) of rising magma filling the borehole */
+  lavaRiseSpeed: number;
 }
 
 export type PlayPhase =
@@ -189,8 +191,16 @@ export interface CollisionEvent {
 
 export interface RopeSnapEvent {
   legId: LegId;
-  reason: 'stretch' | 'abrade';
+  reason: 'stretch' | 'abrade' | 'lava';
   point: Vec2;
+}
+
+export interface LavaStepResult {
+  lavaY: number;
+  touchingLava: boolean;
+  submersion: number;
+  hullDamage: number;
+  burnedSnaps: RopeSnapEvent[];
 }
 
 export interface PhysicsStepResult {

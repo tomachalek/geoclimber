@@ -8,6 +8,7 @@ import {
   findNearestUpwardRockDistance,
   getSocketWorldPos,
   raycastRock,
+  stepLava,
   stepPhysics,
 } from './physics';
 import { GameRenderer } from './renderer';
@@ -49,6 +50,9 @@ export class ElastorGame {
   private stepsCompleted = 0;
   private lastStrataLabel = '';
   private runElapsed = 0;
+  private lavaY: number = PHYSICS.LAVA_START_Y;
+  private lavaSizzleCooldown = 0;
+  private lavaCloseWarned = false;
   private victoryCardDelay = 0;
   private victoryConfettiCooldown = 0;
 
@@ -93,6 +97,8 @@ export class ElastorGame {
   private readonly hudEl: HTMLElement;
   private readonly heightValEl: HTMLElement;
   private readonly bestValEl: HTMLElement;
+  private readonly lavaPillEl: HTMLElement;
+  private readonly lavaValEl: HTMLElement;
   private readonly strataPillEl: HTMLElement;
   private readonly turnPillEl: HTMLElement;
   private readonly turnLabelEl: HTMLElement;
@@ -134,6 +140,8 @@ export class ElastorGame {
     this.hudEl = document.getElementById('hud')!;
     this.heightValEl = document.getElementById('height-value')!;
     this.bestValEl = document.getElementById('best-value')!;
+    this.lavaPillEl = document.getElementById('lava-pill')!;
+    this.lavaValEl = document.getElementById('lava-value')!;
     this.strataPillEl = document.getElementById('strata-pill')!;
     this.turnPillEl = document.getElementById('turn-pill')!;
     this.turnLabelEl = document.getElementById('turn-label')!;
@@ -477,6 +485,9 @@ export class ElastorGame {
     this.stepsCompleted = 0;
     this.lastStrataLabel = '';
     this.runElapsed = 0;
+    this.lavaY = PHYSICS.LAVA_START_Y;
+    this.lavaSizzleCooldown = 0;
+    this.lavaCloseWarned = false;
     this.victoryCardDelay = 0;
     this.victoryConfettiCooldown = 0;
     this.activeTouchId = null;
@@ -550,6 +561,20 @@ export class ElastorGame {
     }
 
     this.updateVitalsHud();
+    this.updateLavaHud();
+  }
+
+  private updateLavaHud(): void {
+    const gap = this.robot.pos.y - this.robot.radius - this.lavaY;
+    if (gap <= 0) {
+      this.lavaValEl.textContent = 'BURN!';
+      this.lavaPillEl.classList.remove('warn');
+      this.lavaPillEl.classList.add('danger');
+    } else {
+      this.lavaValEl.textContent = `${gap.toFixed(1)}m ▼`;
+      this.lavaPillEl.classList.toggle('danger', gap < 4.5);
+      this.lavaPillEl.classList.toggle('warn', gap >= 4.5 && gap < 10.0);
+    }
   }
 
   private updateVitalsHud(): void {
@@ -1206,6 +1231,79 @@ export class ElastorGame {
       }
 
       if (this.phase !== 'TITLE') {
+        // Advance rising volcanic magma filling the borehole & apply heat/burn effects
+        if (this.lavaSizzleCooldown > 0) this.lavaSizzleCooldown -= dt;
+        const lavaRes = stepLava(
+          this.lavaY,
+          this.robot,
+          this.threads,
+          dt,
+          this.runElapsed,
+          this.difficulty.lavaRiseSpeed,
+          this.difficulty.targetHeight
+        );
+        this.lavaY = lavaRes.lavaY;
+        this.updateLavaHud();
+
+        for (const snap of lavaRes.burnedSnaps) {
+          this.sound.playRopeSnap();
+          this.renderer.addShake(0.2);
+          this.renderer.spawnBurst(snap.point, { x: 0, y: 1 }, COLORS.LAVA_CORE, 18, 2.2, 7.2);
+          this.showToast('ROPE MELTED BY MAGMA!', 'danger');
+
+          if (
+            snap.legId !== this.activeLeg &&
+            this.threads[this.activeLeg].status === 'ATTACHED'
+          ) {
+            this.activeLeg = snap.legId;
+            this.rollNextRopeLength();
+            this.updateHud();
+            this.updateHint();
+          }
+        }
+
+        const lavaGap = this.robot.pos.y - this.robot.radius - this.lavaY;
+        if (lavaGap < 6.5 && !this.lavaCloseWarned && !lavaRes.touchingLava) {
+          this.lavaCloseWarned = true;
+          this.showToast('MAGMA RISING — KEEP CLIMBING!', 'danger');
+        } else if (lavaGap > 14.0) {
+          this.lavaCloseWarned = false;
+        }
+
+        if (lavaRes.touchingLava) {
+          this.updateVitalsHud();
+          if (this.lavaSizzleCooldown <= 0) {
+            this.sound.playLavaSizzle(lavaRes.submersion > 0.35);
+            this.renderer.addShake(lavaRes.submersion > 0.35 ? 0.24 : 0.14);
+            this.renderer.spawnBurst(
+              { x: this.robot.pos.x, y: this.lavaY + 0.1 },
+              { x: 0, y: 1 },
+              COLORS.LAVA_BRIGHT,
+              14,
+              2.5,
+              7.8
+            );
+            this.showToast('MAGMA BURN — CLIMB UP!', 'danger');
+            this.lavaSizzleCooldown = 0.24;
+          }
+
+          if (this.robot.hull <= 0) {
+            this.threads.L.status = 'DETACHED';
+            this.threads.R.status = 'DETACHED';
+            this.renderer.spawnBurst(
+              { x: this.robot.pos.x, y: this.lavaY + 0.2 },
+              { x: 0, y: 1 },
+              COLORS.LAVA_CORE,
+              36,
+              3.5,
+              11.5
+            );
+            this.sound.playLavaSizzle(true);
+            this.triggerGameOver('GEO-07 was consumed by rising volcanic magma.');
+            return;
+          }
+        }
+
         if (this.robot.pos.y > this.maxHeight) {
           this.maxHeight = this.robot.pos.y;
           const clampedH = Math.min(this.difficulty.targetHeight, this.maxHeight);
@@ -1310,6 +1408,7 @@ export class ElastorGame {
       this.currentWinchActive,
       spineAheadX,
       this.currentZoom,
+      this.lavaY,
       rawDt,
       this.elapsedTime
     );

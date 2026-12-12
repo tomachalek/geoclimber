@@ -320,6 +320,53 @@ export class SoundEngine {
     });
   }
 
+  /** Sizzling volcanic hiss + low magma rumble when grazing or touching rising lava */
+  public playLavaSizzle(intense = false): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Bandpass-filtered white noise burst for steam/magma sizzle
+    const dur = intense ? 0.22 : 0.14;
+    const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / sampleCount);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(intense ? 1750 : 1250, now);
+    filter.Q.setValueAtTime(1.4, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(intense ? 0.18 : 0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + dur + 0.01);
+
+    // Subtle low volcanic rumble underneath
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sawtooth';
+    sub.frequency.setValueAtTime(74, now);
+    sub.frequency.exponentialRampToValueAtTime(42, now + dur);
+    subGain.gain.setValueAtTime(intense ? 0.12 : 0.06, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + dur + 0.01);
+  }
+
   /** Subtle upbeat chime on milestone / new record */
   public playMilestone(): void {
     const ctx = this.getContext();

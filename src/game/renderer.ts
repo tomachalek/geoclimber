@@ -231,7 +231,17 @@ export class GameRenderer {
   private readonly keyLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly robotLight: THREE.PointLight;
+  private readonly lavaLight: THREE.PointLight;
   private readonly fog: THREE.FogExp2;
+
+  // Rising volcanic molten lava volume & rising embers
+  private readonly lavaGroup = new THREE.Group();
+  private readonly lavaTexture: THREE.CanvasTexture;
+  private readonly lavaSurfaceGeo: THREE.PlaneGeometry;
+  private readonly lavaFrontGeo: THREE.PlaneGeometry;
+  private readonly lavaCrestGeo: THREE.PlaneGeometry;
+  private readonly lavaEmberMesh: THREE.InstancedMesh;
+  private readonly lavaEmbers: Array<{ xOff: number; yOff: number; z: number; speed: number; phase: number; size: number }> = [];
 
   private readonly chunkMeshes = new Map<number, THREE.Group>();
   private readonly bottleMeshes = new Map<number, THREE.Group>();
@@ -346,9 +356,23 @@ export class GameRenderer {
     this.robotLight = new THREE.PointLight(0xfff4e0, 4.2, 16, 1.45);
     this.scene.add(this.robotLight);
 
+    this.lavaLight = new THREE.PointLight(0xff4d1a, 5.5, 19, 1.35);
+    this.lavaLight.position.set(0, PHYSICS.LAVA_START_Y + 1.6, 1.4);
+    this.scene.add(this.lavaLight);
+
     // Deep chimney background strata
     this.buildBackWall();
     this.scene.add(this.backWallGroup);
+
+    // Rising molten volcanic lava volume (clipped naturally by rock walls in front at z=+0.14!)
+    const lava = this.buildLavaVolume();
+    this.lavaTexture = lava.texture;
+    this.lavaSurfaceGeo = lava.surfaceGeo;
+    this.lavaFrontGeo = lava.frontGeo;
+    this.lavaCrestGeo = lava.crestGeo;
+    this.lavaEmberMesh = lava.emberMesh;
+    this.scene.add(this.lavaGroup);
+    this.scene.add(this.lavaEmberMesh);
 
     // Cute box robot
     const robotMats = this.buildRobot();
@@ -648,6 +672,7 @@ export class GameRenderer {
     winchActive: boolean,
     spineAheadX: number,
     zoomLevel: number,
+    lavaY: number,
     dt: number,
     time: number
   ): void {
@@ -753,7 +778,10 @@ export class GameRenderer {
     // 6. Update crosshair and bold+thin aim line colored to match the active leg!
     this.updateAimVisuals(activeLeg, phase, aim, time);
 
-    // 6. Update particles & ambient floating dust
+    // 7. Update rising volcanic lava volume, under-lighting, and glowing embers
+    this.updateLavaVisual(lavaY, robot.pos.x, time, dt);
+
+    // 8. Update particles & ambient floating dust
     this.updateParticles(dt);
     this.updateDust(time, dt);
 
@@ -2082,6 +2110,244 @@ export class GameRenderer {
       this.dustMesh.setMatrixAt(i, this.dummyObj.matrix);
     }
     this.dustMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private createLavaTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    // Deep glowing magma base
+    const grad = ctx.createLinearGradient(0, 0, size, size);
+    grad.addColorStop(0, '#ff4500');
+    grad.addColorStop(0.5, '#ff7b00');
+    grad.addColorStop(1, '#e83800');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Bright yellow-white incandescent magma veins (tiled seamlessly)
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 18; i++) {
+      const x0 = (i * 53) % size;
+      const y0 = (i * 97) % size;
+      const r = 18 + (i % 5) * 10;
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const rg = ctx.createRadialGradient(x0 + ox, y0 + oy, 2, x0 + ox, y0 + oy, r);
+          rg.addColorStop(0, 'rgba(255, 240, 140, 0.92)');
+          rg.addColorStop(0.45, 'rgba(255, 130, 20, 0.55)');
+          rg.addColorStop(1, 'rgba(255, 60, 0, 0)');
+          ctx.fillStyle = rg;
+          ctx.beginPath();
+          ctx.arc(x0 + ox, y0 + oy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Cooled dark volcanic crust islands floating on the molten rock
+    for (let i = 0; i < 24; i++) {
+      const cx = (i * 71 + 19) % size;
+      const cy = (i * 113 + 31) % size;
+      const rx = 10 + (i % 4) * 6;
+      const ry = 7 + ((i * 3) % 4) * 4;
+      const rot = ((i * 47) % 100) * 0.0628;
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          ctx.save();
+          ctx.translate(cx + ox, cy + oy);
+          ctx.rotate(rot);
+          ctx.fillStyle = i % 2 === 0 ? 'rgba(66, 14, 6, 0.78)' : 'rgba(95, 20, 8, 0.65)';
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(6, 2.5);
+    return tex;
+  }
+
+  private createLavaGlowTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 128, 0, 0);
+    grad.addColorStop(0, 'rgba(255, 120, 20, 0.68)');
+    grad.addColorStop(0.28, 'rgba(255, 68, 12, 0.34)');
+    grad.addColorStop(0.68, 'rgba(220, 38, 12, 0.09)');
+    grad.addColorStop(1, 'rgba(220, 38, 12, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 16, 128);
+    return new THREE.CanvasTexture(canvas);
+  }
+
+  private buildLavaVolume(): {
+    texture: THREE.CanvasTexture;
+    surfaceGeo: THREE.PlaneGeometry;
+    frontGeo: THREE.PlaneGeometry;
+    crestGeo: THREE.PlaneGeometry;
+    emberMesh: THREE.InstancedMesh;
+  } {
+    const width = 44;
+    const segX = 36;
+    const depth = 4.65; // Spans z = -4.75 to z = -0.10 (behind rock front bevel at +0.14!)
+    const texture = this.createLavaTexture();
+
+    // 1. Churning horizontal top surface crust
+    const surfaceGeo = new THREE.PlaneGeometry(width, depth, segX, 6);
+    surfaceGeo.rotateX(-Math.PI / 2);
+    const surfaceMat = new THREE.MeshBasicMaterial({
+      map: texture,
+      color: 0xffd8b0,
+    });
+    const surfaceMesh = new THREE.Mesh(surfaceGeo, surfaceMat);
+    surfaceMesh.position.set(0, 0, -2.425);
+    surfaceMesh.frustumCulled = false;
+    this.lavaGroup.add(surfaceMesh);
+
+    // 2. Deep molten magma body face (extends 48m downward from surface)
+    const bodyHeight = 48;
+    const frontGeo = new THREE.PlaneGeometry(width, bodyHeight, segX, 1);
+    frontGeo.translate(0, -bodyHeight * 0.5, 0);
+    const frontMat = new THREE.MeshBasicMaterial({
+      map: texture,
+      color: 0xd94816,
+    });
+    const frontMesh = new THREE.Mesh(frontGeo, frontMat);
+    frontMesh.position.set(0, 0, -0.1);
+    frontMesh.frustumCulled = false;
+    this.lavaGroup.add(frontMesh);
+
+    // 3. Incandescent bright molten meniscus strip along the exact lethal top wave edge
+    const crestGeo = new THREE.PlaneGeometry(width, 0.32, segX, 1);
+    const crestMat = new THREE.MeshBasicMaterial({
+      color: COLORS.LAVA_BRIGHT,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const crestMesh = new THREE.Mesh(crestGeo, crestMat);
+    crestMesh.position.set(0, 0, -0.07);
+    crestMesh.frustumCulled = false;
+    this.lavaGroup.add(crestMesh);
+
+    // 4. Rising volcanic heat haze glow above the surface so player feels lava approaching from below
+    const glowTex = this.createLavaGlowTexture();
+    const glowMat = new THREE.MeshBasicMaterial({
+      map: glowTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const glowMesh = new THREE.Mesh(new THREE.PlaneGeometry(width, 7.2), glowMat);
+    glowMesh.position.set(0, 3.6, -0.22);
+    glowMesh.frustumCulled = false;
+    this.lavaGroup.add(glowMesh);
+
+    this.lavaGroup.position.set(0, PHYSICS.LAVA_START_Y, 0);
+
+    // 5. Rising glowing volcanic embers drifting upward from the lava surface
+    const emberCount = 30;
+    const emberGeo = new THREE.OctahedronGeometry(0.085, 0);
+    const emberMat = new THREE.MeshBasicMaterial({
+      color: 0xffb703,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const emberMesh = new THREE.InstancedMesh(emberGeo, emberMat, emberCount);
+    emberMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    emberMesh.frustumCulled = false;
+
+    for (let i = 0; i < emberCount; i++) {
+      this.lavaEmbers.push({
+        xOff: (Math.random() - 0.5) * 14,
+        yOff: Math.random() * 8.5,
+        z: -1.8 + Math.random() * 1.9,
+        speed: 1.4 + Math.random() * 2.2,
+        phase: Math.random() * Math.PI * 2,
+        size: 0.55 + Math.random() * 0.9,
+      });
+    }
+
+    return { texture, surfaceGeo, frontGeo, crestGeo, emberMesh };
+  }
+
+  private updateLavaVisual(lavaY: number, centerX: number, time: number, dt: number): void {
+    this.lavaGroup.position.set(centerX, lavaY, 0);
+
+    // Scroll molten texture slowly for churning magma look
+    this.lavaTexture.offset.x = (time * 0.045) % 1;
+    this.lavaTexture.offset.y = (time * 0.022) % 1;
+
+    // Undulate the top surface crust, front wall top rim, and bright crest ribbon identically!
+    const surfPos = this.lavaSurfaceGeo.attributes.position as THREE.BufferAttribute;
+    const frontPos = this.lavaFrontGeo.attributes.position as THREE.BufferAttribute;
+    const crestPos = this.lavaCrestGeo.attributes.position as THREE.BufferAttribute;
+
+    const waveAt = (wx: number, wz: number): number =>
+      Math.sin(wx * 0.62 + time * 2.4 + wz * 0.45) * 0.12 +
+      Math.cos(wx * 1.28 - time * 3.1 + wz * 0.7) * 0.06;
+
+    for (let i = 0; i < surfPos.count; i++) {
+      const lx = surfPos.getX(i);
+      const lz = surfPos.getZ(i);
+      surfPos.setY(i, waveAt(lx + centerX, lz));
+    }
+    surfPos.needsUpdate = true;
+
+    const cols = 37; // segX + 1
+    for (let i = 0; i < cols; i++) {
+      const lx = frontPos.getX(i);
+      const wy = waveAt(lx + centerX, 2.325);
+      frontPos.setY(i, wy);
+      crestPos.setY(i, wy + 0.16);
+      crestPos.setY(i + cols, wy - 0.16);
+    }
+    frontPos.needsUpdate = true;
+    crestPos.needsUpdate = true;
+
+    // Flickering warm volcanic PointLight riding just above the magma surface
+    this.lavaLight.position.set(centerX, lavaY + 1.65, 1.45);
+    const flicker = Math.sin(time * 6.3) * 0.75 + Math.sin(time * 14.7) * 0.35;
+    this.lavaLight.intensity = 5.4 + flicker;
+
+    // Animate rising embers drifting above the lava surface
+    const showEmbers = Math.abs(this.camPos.y - lavaY) < 34;
+    this.lavaEmberMesh.visible = showEmbers;
+    if (showEmbers) {
+      for (let i = 0; i < this.lavaEmbers.length; i++) {
+        const e = this.lavaEmbers[i];
+        e.yOff += e.speed * dt;
+        if (e.yOff > 8.5) {
+          e.yOff = 0.05;
+          e.xOff = (Math.random() - 0.5) * 13;
+        }
+        const lifeT = e.yOff / 8.5;
+        const scale = e.size * Math.sin(Math.min(1, lifeT) * Math.PI);
+        this.dummyObj.position.set(
+          centerX + e.xOff + Math.sin(time * 2.2 + e.phase) * 0.55,
+          lavaY + e.yOff,
+          e.z
+        );
+        this.dummyObj.rotation.set(time * 2 + e.phase, time * 1.6, 0);
+        this.dummyObj.scale.setScalar(Math.max(0.001, scale));
+        this.dummyObj.updateMatrix();
+        this.lavaEmberMesh.setMatrixAt(i, this.dummyObj.matrix);
+      }
+      this.lavaEmberMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private disposeGroup(group: THREE.Group): void {

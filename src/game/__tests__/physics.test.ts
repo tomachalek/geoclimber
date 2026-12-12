@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PHYSICS } from '../constants';
+import { DIFFICULTIES, PHYSICS } from '../constants';
 import {
   collectBatteryCells,
   computeAimPreview,
@@ -7,6 +7,7 @@ import {
   computeRopeMaterial,
   getSocketWorldPos,
   raycastRock,
+  stepLava,
   stepPhysics,
 } from '../physics';
 import type { LegId, RobotState, ThreadState } from '../types';
@@ -360,5 +361,70 @@ describe('Elastic Bungee Climbing & Stretch-Based Health', () => {
     const picked = collectBatteryCells(vBot, chunks);
     expect(picked.length).toBe(1);
     expect(vBot.battery).toBe(10 + PHYSICS.BATTERY_CELL_AMOUNT);
+  });
+
+  it('rises slowly with difficulty-scaled lava tempo, caps below surface tent, scorches robot, and melts submerged ropes', () => {
+    // 1. Difficulty rise speeds strictly increase from Rookie -> Cadet -> Geologist -> Abyssal
+    expect(DIFFICULTIES.rookie.lavaRiseSpeed).toBeLessThan(DIFFICULTIES.easy.lavaRiseSpeed);
+    expect(DIFFICULTIES.easy.lavaRiseSpeed).toBeLessThan(DIFFICULTIES.normal.lavaRiseSpeed);
+    expect(DIFFICULTIES.normal.lavaRiseSpeed).toBeLessThan(DIFFICULTIES.hard.lavaRiseSpeed);
+
+    // Every difficulty gives reasonable time (> 150s) for lava to fill from start to surface
+    for (const diff of Object.values(DIFFICULTIES)) {
+      const fillDist = diff.targetHeight - PHYSICS.LAVA_START_Y;
+      expect(fillDist / diff.lavaRiseSpeed).toBeGreaterThan(150);
+    }
+
+    // 2. Grace ramp + steady climb + cap below surface tent
+    const bot = makeRobot(0, 10);
+    const detached: Record<LegId, ThreadState> = {
+      L: { ...makeThread('L', 0, 0, 1), status: 'DETACHED' },
+      R: { ...makeThread('R', 0, 0, 1), status: 'DETACHED' },
+    };
+    const earlyStep = stepLava(
+      PHYSICS.LAVA_START_Y,
+      bot,
+      detached,
+      1.0,
+      0.5,
+      DIFFICULTIES.normal.lavaRiseSpeed,
+      95
+    );
+    const fullStep = stepLava(
+      PHYSICS.LAVA_START_Y,
+      bot,
+      detached,
+      1.0,
+      10.0,
+      DIFFICULTIES.normal.lavaRiseSpeed,
+      95
+    );
+    expect(earlyStep.lavaY - PHYSICS.LAVA_START_Y).toBeLessThan(
+      fullStep.lavaY - PHYSICS.LAVA_START_Y
+    );
+    expect(fullStep.lavaY - PHYSICS.LAVA_START_Y).toBeCloseTo(DIFFICULTIES.normal.lavaRiseSpeed, 2);
+
+    // Stops cleanly below the surface borehole rim
+    const capped = stepLava(94.5, makeRobot(0, 96), detached, 5.0, 200, 0.5, 95);
+    expect(capped.lavaY).toBeCloseTo(95 - PHYSICS.LAVA_SURFACE_MARGIN, 4);
+
+    // 3. Grazing & submerging scorches hull rapidly; submerged anchor melts rope
+    const scorchBot = makeRobot(0, 5.0);
+    const burnThreads: Record<LegId, ThreadState> = {
+      L: makeThread('L', -2.5, 4.2, 3.0, 3.0, 30), // anchor below lavaY = 4.9
+      R: makeThread('R', 2.5, 8.0, 3.0, 3.0, 100), // anchor safely above lava
+    };
+    let ropeMelted = false;
+    let lavaY = 4.9;
+    for (let i = 0; i < 60; i++) {
+      const res = stepLava(lavaY, scorchBot, burnThreads, PHYSICS.FIXED_DT, 20, 0.48, 95);
+      lavaY = res.lavaY;
+      if (res.burnedSnaps.some((s) => s.reason === 'lava' && s.legId === 'L')) {
+        ropeMelted = true;
+      }
+    }
+    expect(scorchBot.hull).toBeLessThan(PHYSICS.MAX_HULL - 35);
+    expect(ropeMelted).toBe(true);
+    expect(burnThreads.R.health).toBe(100);
   });
 });

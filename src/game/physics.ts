@@ -3,6 +3,7 @@ import type {
   AimPreview,
   BatteryCell,
   CollisionEvent,
+  LavaStepResult,
   LegId,
   PhysicsStepResult,
   RobotState,
@@ -722,4 +723,95 @@ export function stepPhysics(
   }
 
   return { collisions, snaps };
+}
+
+/**
+ * Advances the rising volcanic magma filling the borehole and applies heat/buoyancy/rope-burn physics.
+ * - Starts below the shaft with a smooth startup grace ramp.
+ * - Scales speed with difficulty, gently catching up only if the player climbs > 22m ahead.
+ * - Grazing the lava surface scorches hull rapidly with slight thermal bounce (chance to escape);
+ *   submerging deeper applies viscous magma drag and swift lethal melt.
+ */
+export function stepLava(
+  currentLavaY: number,
+  robot: RobotState,
+  threads: Record<LegId, ThreadState>,
+  dt: number,
+  runElapsed: number,
+  baseRiseSpeed: number,
+  surfaceY: number
+): LavaStepResult {
+  const maxLavaY = surfaceY - PHYSICS.LAVA_SURFACE_MARGIN;
+
+  // Smooth ramp from 0 -> 1 over LAVA_GRACE_SECONDS so opening move isn't rushed
+  const ramp =
+    PHYSICS.LAVA_GRACE_SECONDS > 0
+      ? Math.min(1, Math.max(0, runElapsed / PHYSICS.LAVA_GRACE_SECONDS))
+      : 1;
+  const smoothRamp = ramp * ramp * (3 - 2 * ramp);
+
+  // Subtle catch-up if player climbs way ahead (> 22m) so waiting indefinitely still brings magma up
+  const gap = robot.pos.y - currentLavaY;
+  const catchupBonus =
+    gap > PHYSICS.LAVA_CATCHUP_GAP
+      ? Math.min(
+          PHYSICS.LAVA_MAX_CATCHUP_MULT - 1,
+          ((gap - PHYSICS.LAVA_CATCHUP_GAP) / 28) * (PHYSICS.LAVA_MAX_CATCHUP_MULT - 1)
+        )
+      : 0;
+
+  const effectiveSpeed = baseRiseSpeed * smoothRamp * (1 + catchupBonus);
+  const lavaY = Math.min(maxLavaY, currentLavaY + effectiveSpeed * dt);
+
+  // Burn any attached rope whose rock anchor has been swallowed by magma
+  const burnedSnaps: RopeSnapEvent[] = [];
+  for (const legId of ['L', 'R'] as const) {
+    const th = threads[legId];
+    if (th.status === 'ATTACHED' && th.anchor.y < lavaY) {
+      th.health = Math.max(0, th.health - PHYSICS.LAVA_ROPE_BURN_DPS * dt);
+      if (th.health <= 0) {
+        th.status = 'DETACHED';
+        th.isAbrading = false;
+        th.abradePoint = null;
+        th.winchLoad = 0;
+        burnedSnaps.push({
+          legId,
+          reason: 'lava',
+          point: { x: th.anchor.x, y: lavaY },
+        });
+      }
+    }
+  }
+
+  // Check robot contact/submersion against the molten surface
+  const robotBottomY = robot.pos.y - robot.radius;
+  const submersion = Math.max(0, lavaY - robotBottomY);
+  const touchingLava = submersion > 0;
+  let hullDamage = 0;
+
+  if (touchingLava) {
+    // Grazing (< 0.45m) scorches fast with slight upward thermal kick; deep submersion drags & melts rapidly
+    const deepT = Math.min(1, submersion / (robot.radius * 1.8));
+    const dps = PHYSICS.LAVA_SURFACE_DPS + (PHYSICS.LAVA_DEEP_DPS - PHYSICS.LAVA_SURFACE_DPS) * deepT;
+    hullDamage = dps * dt;
+    robot.hull = Math.max(0, robot.hull - hullDamage);
+    robot.winceTimer = Math.max(robot.winceTimer, 0.25);
+
+    // Viscous magma drag + gentle thermal surface updraft
+    const dragFactor = Math.exp(-(2.4 + deepT * 4.5) * dt);
+    robot.vel.x *= dragFactor;
+    robot.vel.y *= dragFactor;
+    robot.omega *= Math.exp(-3.5 * dt);
+    if (submersion < robot.radius * 1.1 && robot.vel.y < 3.2) {
+      robot.vel.y += 14.5 * dt;
+    }
+  }
+
+  return {
+    lavaY,
+    touchingLava,
+    submersion,
+    hullDamage,
+    burnedSnaps,
+  };
 }
