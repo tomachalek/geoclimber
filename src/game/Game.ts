@@ -24,12 +24,15 @@ import type {
 } from './types';
 import { getStrataLabel, WorldGenerator } from './worldGen';
 
-const BEST_STORAGE_KEY = 'elastor_best_height_v1';
-const DIFF_STORAGE_KEY = 'elastor_difficulty_v1';
+const BEST_STORAGE_KEY = 'geoclimber_best_height_v1';
+const DIFF_STORAGE_KEY = 'geoclimber_difficulty_v1';
+// Keys used before the Elastor -> Geoclimber rename; read as a fallback so saved progress carries over.
+const LEGACY_BEST_STORAGE_KEY = 'elastor_best_height_v1';
+const LEGACY_DIFF_STORAGE_KEY = 'elastor_difficulty_v1';
 const TOUCH_AIM_OFFSET_Y = -58;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 13; // ~81.68 for r=13 SVG circle
 
-export class ElastorGame {
+export class GeoclimberGame {
   private readonly renderer: GameRenderer;
   private readonly world = new WorldGenerator();
   private readonly sound = new SoundEngine();
@@ -186,7 +189,7 @@ export class ElastorGame {
 
   private loadBestHeight(): number {
     try {
-      const raw = localStorage.getItem(BEST_STORAGE_KEY);
+      const raw = localStorage.getItem(BEST_STORAGE_KEY) ?? localStorage.getItem(LEGACY_BEST_STORAGE_KEY);
       const val = raw ? parseFloat(raw) : 0;
       return Number.isFinite(val) && val > 0 ? val : 0;
     } catch {
@@ -204,7 +207,7 @@ export class ElastorGame {
 
   private loadDifficulty(): DifficultyId {
     try {
-      const raw = localStorage.getItem(DIFF_STORAGE_KEY);
+      const raw = localStorage.getItem(DIFF_STORAGE_KEY) ?? localStorage.getItem(LEGACY_DIFF_STORAGE_KEY);
       if (raw === 'rookie' || raw === 'easy' || raw === 'normal' || raw === 'hard') return raw;
     } catch {
       // Ignore storage errors

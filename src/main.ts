@@ -1,4 +1,4 @@
 import './style.css';
-import { ElastorGame } from './game/Game';
+import { GeoclimberGame } from './game/Game';
 
-new ElastorGame();
+new GeoclimberGame();
